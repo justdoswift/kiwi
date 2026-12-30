@@ -83,7 +83,7 @@ export SWEETEST_TIME_BUDGET_SEC=1200
 | `SWEETEST_RETRY_BASE_MS` | retry backoff base in ms (default 1000; retries transport/429/5xx/empty-stream up to 5 times) |
 | `SWEETEST_SESSION_DIR` | where agent sessions are saved (default `~/.local/share/sweetest/sessions`) |
 | `SWEETEST_STREAM` | `auto` (default: stderr is a TTY) / `1` / `0` — stream content deltas to stderr |
-| `SWEETEST_MAX_TOKENS` | max completion tokens per request (default 32768) |
+| `SWEETEST_MAX_TOKENS` | max completion tokens per request (default 65536) |
 | `SWEETEST_REASONING_EFFORT` | `reasoning_effort` for the request (`none` / `low` / `high` / `max`; default `high`) |
 | `SWEETEST_BLOOD_SEARCH` | path to the `blood-search` binary used by `web_fetch` (default `~/.local/bin/blood-search`, else `blood-search` on PATH) |
 
