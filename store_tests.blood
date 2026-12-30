@@ -1,0 +1,42 @@
+namespace sweetest
+
+test "store and load persist across codemode calls" {
+    provide { Qjs } {
+        let h = Qjs.qjs_new(64 * 1024 * 1024, 512 * 1024) ?? return
+        defer Qjs.qjs_free(h)
+        let r1 = eval_js(h, "store(\"k1\", {a: 1, b: [1,2,3]}); store(\"k2\", \"v\"); text(load(\"k1\").b.length);", 5000)?
+        assert r1.contains("\"ok\":true")
+        assert r1.contains("\"output\":\"3\\n\"")
+        let r2 = eval_js(h, "const v = load(\"k1\"); text(v.a + \":\" + v.b[2] + \":\" + load(\"k2\"));", 5000)?
+        assert r2.contains("1:3:v")
+        let r3 = eval_js(h, "text(load(\"nope\") === undefined);", 5000)?
+        assert r3.contains("true")
+    }
+}
+
+test "store rolls back when the script fails" {
+    provide { Qjs } {
+        let h = Qjs.qjs_new(64 * 1024 * 1024, 512 * 1024) ?? return
+        defer Qjs.qjs_free(h)
+        let r1 = eval_js(h, "store(\"k\", 1); text(\"ok\");", 5000)?
+        assert r1.contains("\"ok\":true")
+        let r2 = eval_js(h, "store(\"k\", 2); throw new Error(\"boom\");", 5000)?
+        assert r2.contains("\"ok\":false")
+        let r3 = eval_js(h, "text(load(\"k\"));", 5000)?
+        assert r3.contains("\"output\":\"1\\n\"")
+    }
+}
+
+test "store deletes with undefined and enforces limits" {
+    provide { Qjs } {
+        let h = Qjs.qjs_new(64 * 1024 * 1024, 512 * 1024) ?? return
+        defer Qjs.qjs_free(h)
+        let r1 = eval_js(h, "store(\"a\", 1); store(\"b\", 2); store(\"a\", undefined); text(load(\"a\") === undefined);", 5000)?
+        assert r1.contains("true")
+        let r2 = eval_js(h, "let big = \"x\".repeat(300000); store(\"big\", big);", 5000)?
+        assert r2.contains("\"ok\":false")
+        assert r2.contains("262144")
+        let r3 = eval_js(h, "text(load(\"b\"));", 5000)?
+        assert r3.contains("\"output\":\"2\\n\"")
+    }
+}

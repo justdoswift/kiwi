@@ -129,7 +129,33 @@ QjsHost *qjs_new(uint64_t mem_bytes, uint64_t stack_bytes) {
     JS_SetPropertyStr(h->ctx, g, "text", JS_NewCFunction(h->ctx, js_text, "text", 1));
     JS_SetPropertyStr(h->ctx, g, "__call_tool", JS_NewCFunction(h->ctx, js_call_tool, "__call_tool", 2));
     JS_FreeValue(h->ctx, g);
-    const char *boot = "globalThis.tools = new Proxy({}, { get: (_, name) => (args) => JSON.parse(__call_tool(String(name), JSON.stringify(args === undefined ? {} : args))) });";
+    const char *boot =
+        "globalThis.tools = new Proxy({}, { get: (_, name) => (args) => JSON.parse(__call_tool(String(name), JSON.stringify(args === undefined ? {} : args))) });"
+        "globalThis.__store = Object.create(null);"
+        "globalThis.__staged = null;"
+        "globalThis.__staged_deleted = null;"
+        "globalThis.store = function(key, value) {"
+        "  const k = String(key);"
+        "  if (globalThis.__staged === null) { globalThis.__staged = Object.create(null); globalThis.__staged_deleted = Object.create(null); }"
+        "  if (value === undefined) { globalThis.__staged_deleted[k] = true; delete globalThis.__staged[k]; return; }"
+        "  let json; try { json = JSON.stringify(value); } catch (e) { throw new Error('store: value is not JSON-serializable: ' + e.message); }"
+        "  if (json === undefined) throw new Error('store: value is not JSON-serializable');"
+        "  if (json.length > 262144) throw new Error('store: value for key ' + k + ' is ' + json.length + ' chars of JSON, over the 262144 limit');"
+        "  let total = 0;"
+        "  for (const kk in globalThis.__store) { if (!(kk in globalThis.__staged) && !(kk in globalThis.__staged_deleted)) total += globalThis.__store[kk].length; }"
+        "  for (const kk in globalThis.__staged) total += globalThis.__staged[kk].length;"
+        "  if (total > 1048576) throw new Error('store: total stored JSON is ' + total + ' chars, over the 1048576 limit');"
+        "  globalThis.__staged[k] = json; delete globalThis.__staged_deleted[k];"
+        "};"
+        "globalThis.load = function(key) {"
+        "  const k = String(key);"
+        "  if (globalThis.__staged !== null && k in globalThis.__staged) return JSON.parse(globalThis.__staged[k]);"
+        "  if (globalThis.__staged !== null && k in globalThis.__staged_deleted) return undefined;"
+        "  if (k in globalThis.__store) return JSON.parse(globalThis.__store[k]);"
+        "  return undefined;"
+        "};"
+        "globalThis.__store_commit = function() { if (globalThis.__staged !== null) { for (const k in globalThis.__staged_deleted) delete globalThis.__store[k]; for (const k in globalThis.__staged) globalThis.__store[k] = globalThis.__staged[k]; } globalThis.__staged = null; globalThis.__staged_deleted = null; };"
+        "globalThis.__store_discard = function() { globalThis.__staged = null; globalThis.__staged_deleted = null; };";
     JSValue b = JS_Eval(h->ctx, boot, strlen(boot), "<boot>", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(b)) { JS_FreeValue(h->ctx, b); return h; }
     JS_FreeValue(h->ctx, b);
@@ -183,6 +209,18 @@ static void append_calls(QjsHost *dst, QjsHost *h) {
     out_append(dst, "]", 1);
 }
 
+static void call_global0(QjsHost *h, const char *name) {
+    if (!h->ctx) return;
+    JSValue g = JS_GetGlobalObject(h->ctx);
+    JSValue fn = JS_GetPropertyStr(h->ctx, g, name);
+    if (JS_IsFunction(h->ctx, fn)) {
+        JSValue r = JS_Call(h->ctx, fn, g, 0, NULL);
+        JS_FreeValue(h->ctx, r);
+    }
+    JS_FreeValue(h->ctx, fn);
+    JS_FreeValue(h->ctx, g);
+}
+
 // Evaluate code; writes a JSON object {"ok":bool,"output":str,"error":str} into out.
 // Returns bytes written (excluding NUL) or -1 on internal error.
 int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout_ms,
@@ -213,6 +251,7 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
         json_escape(&tmp, msg ? msg : "syntax error", msg ? strlen(msg) : 13);
         append_calls(&tmp, h);
         out_append(&tmp, "}", 1);
+        call_global0(h, "__store_discard");
         if (msg) JS_FreeCString(h->ctx, msg);
         JS_FreeValue(h->ctx, exc);
         JS_FreeValue(h->ctx, compiled);
@@ -233,6 +272,7 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
         json_escape(&tmp, msg ? msg : "error", msg ? strlen(msg) : 5);
         append_calls(&tmp, h);
         out_append(&tmp, "}", 1);
+        call_global0(h, "__store_discard");
         if (msg) JS_FreeCString(h->ctx, msg);
         JS_FreeValue(h->ctx, exc);
         int32_t n = (int32_t)tmp.out_len;
@@ -250,6 +290,7 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
         out_append(&tmp, "{\"ok\":false,\"error\":\"timed out\"", 29);
         append_calls(&tmp, h);
         out_append(&tmp, "}", 1);
+        call_global0(h, "__store_discard");
         int32_t n = (int32_t)tmp.out_len;
         if ((size_t)n + 1 > out_cap) { free(tmp.out); JS_FreeValue(h->ctx, val); return -1; }
         memcpy(out, tmp.out, (size_t)n + 1);
@@ -266,9 +307,11 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
         json_escape(&tmp, msg ? msg : "rejected", msg ? strlen(msg) : 8);
         append_calls(&tmp, h);
         out_append(&tmp, "}", 1);
+        call_global0(h, "__store_discard");
         if (msg) JS_FreeCString(h->ctx, msg);
         JS_FreeValue(h->ctx, exc);
     } else {
+        call_global0(h, "__store_commit");
         out_append(&tmp, "{\"ok\":true,\"output\":", 20);
         json_escape(&tmp, h->out ? h->out : "", h->out_len);
         append_calls(&tmp, h);
