@@ -14,6 +14,13 @@ priv fn arg_u64(args: str, key: str) -> Option<u64> {
     r
 }
 
+priv fn arg_bool(args: str, key: str) -> Option<bool> {
+    let bytes = std.bytes.of_str(args)
+    let c = std.json.Cursor.new(bytes)
+    let r: Option<bool> = try { c.opt_bool(key)? } catch { std.json.Bad { .. } => Option.None }
+    r
+}
+
 priv fn err_json(msg: str) -> str {
     let m = json_escape(msg)
     "{\"output\":${m},\"is_error\":true}"
@@ -30,27 +37,162 @@ pub fn clip_middle(move s: str, max_len: u64) -> str {
     "${a}\n... [${omitted} chars omitted] ...\n${b}"
 }
 
-pub fn tool_bash(args: str) -> str needs { std.sys.Process } {
+/// Counts lines the way 0.0.94 does: a trailing newline does not add an extra line.
+pub fn count_lines(text: str) -> u64 {
+    if text.len() == 0u64 { return 0u64 }
+    let n = 0u64
+    for i in 0..text.len() {
+        if text.byte(i) == 10u8 { n += 1u64 }
+    }
+    if text.byte(text.len() - 1u64) == 10u8 { n } else { n + 1u64 }
+}
+
+priv fn last_nl_before(text: str, pos: u64) -> u64 {
+    if pos == 0u64 { return 0u64 }
+    let i = pos
+    while i > 0u64 {
+        i -= 1u64
+        if text.byte(i) == 10u8 { return i }
+    }
+    0u64
+}
+
+priv fn first_nl_from(text: str, pos: u64) -> Option<u64> {
+    let i = pos
+    while i < text.len() {
+        if text.byte(i) == 10u8 { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Cuts on line boundaries keeping 1/3 head and 2/3 tail, with a marker naming the omitted
+/// line range and where the full output was saved (0.0.94 truncateMiddle).
+pub fn truncate_middle(text: str, limit: u64, full_path: str) -> str {
+    if text.len() <= limit { return text.clone() }
+    let head_budget = limit / 3u64
+    let tail_budget = limit - head_budget
+    let head_end = last_nl_before(text, head_budget)
+    let h_end = if head_end < head_budget / 2u64 { head_budget } else { head_end + 1u64 }
+    let tail_raw = text.len() - tail_budget
+    let t_start = match first_nl_from(text, tail_raw) {
+        .Some(p) => if p - tail_raw > tail_budget / 2u64 { tail_raw } else { p + 1u64 },
+        .None => tail_raw,
+    }
+    let hb = std.text.floor_char_boundary(text, h_end)
+    let ts = std.text.floor_char_boundary(text, t_start)
+    let head = text[0..hb]
+    let tail = text[ts..text.len()]
+    let first_omitted = count_lines(head) + (if head.len() == 0u64 || head.byte(head.len() - 1u64) == 10u8 { 1u64 } else { 0u64 })
+    let total_lines = count_lines(text)
+    let tail_lines = count_lines(tail)
+    let starts_nl = tail.len() > 0u64 && tail.byte(0) == 10u8
+    let prev_nl = ts > 0u64 && text.byte(ts - 1u64) == 10u8
+    let last_omitted = total_lines - tail_lines + (if starts_nl || prev_nl { 0u64 } else { 1u64 })
+    let last = std.num.max(first_omitted, last_omitted)
+    let omitted_chars = std.text.show(ts - hb)
+    let where_text = if full_path.len() > 0u64 {
+        " Full output (${std.text.show(total_lines)} lines): ${full_path}. Search it with grep -n PATTERN ${full_path}, or print a range with sed -n 'START,ENDp' ${full_path}."
+    } else { "" }
+    let head_sep = if head.len() == 0u64 || head.byte(head.len() - 1u64) == 10u8 { "" } else { "\n" }
+    let marker = "[... ${omitted_chars} chars omitted (lines ${std.text.show(first_omitted)}-${std.text.show(last)} of ${std.text.show(total_lines)}).${where_text} ...]"
+    "${head}${head_sep}${marker}\n${tail}"
+}
+
+priv fn output_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("SWEETEST_OUTPUT_DIR") is .Some(v) { if v.len() > 0u64 { return v } }
+    "/tmp/sweetest-output"
+}
+
+priv fn save_full_output(text: str, dir: str, prefix: str) -> str needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { _ => false }
+    let stamp = std.perf.now_ns()
+    let path = "${dir}/${prefix}-${std.text.show(stamp)}.full.log"
+    let ok = try { std.sys.Fs.write(path.clone(), std.bytes.of_str(text.clone()))?; true } catch { _ => false }
+    if ok { path } else { "" }
+}
+
+priv fn is_search_command(command: str) -> bool {
+    let c = command.clone()
+    c.contains("grep -r") || c.contains("rg ") || c.starts_with("rg ") || c.contains("find ") || c.contains("git log -S") || c.contains("git grep") || c.contains("git log -G") || c.starts_with("fd ") || c.starts_with("tree ") || c.starts_with("du ")
+}
+
+priv fn is_network_command(command: str) -> bool {
+    let c = command.clone()
+    c.contains("curl ") || c.contains("wget ") || c.contains("git clone") || c.contains("git fetch") || c.contains("git pull") || c.contains("git push") || c.contains("npm install") || c.contains("npm i ") || c.contains("pip install") || c.contains("pip3 install") || c.contains("go install") || c.contains("go get") || c.contains("apt-get install") || c.contains("brew install") || c.contains("uv pip install") || c.contains("bun install") || c.contains("pnpm install")
+}
+
+pub fn tool_bash(args: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let command = arg_str(args, "command") ?? ""
     if command.len() == 0u64 { return err_json("bash: missing command") }
-    let timeout_ms = arg_u64(args, "timeout_ms") ?? 120000u64
+    let background = arg_bool(args, "background") ?? false
+    let timeout_arg = arg_u64(args, "timeout_ms") ?? 0u64
+    if background {
+        let dir = output_dir()
+        let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false }
+        let stamp = std.perf.now_ns()
+        let pid0 = std.sys.Process.pid()
+        let base = "${dir}/bg-${std.text.show(pid0)}-${std.text.show(stamp)}"
+        let cmd_file = "${base}.cmd"
+        let log_file = "${base}.log"
+        let status_file = "${base}.status"
+        let runner_file = "${base}.run"
+        let cmd_text = "#!/bin/sh\n${command}\n"
+        let runner_text = "#!/bin/sh\n/bin/sh '${cmd_file}' > '${log_file}' 2>&1\necho $$? > '${status_file}'\n"
+        let ok1 = try { std.sys.Fs.write(cmd_file.clone(), std.bytes.of_str(cmd_text))?; true } catch { _ => false }
+        let ok2 = try { std.sys.Fs.write(runner_file.clone(), std.bytes.of_str(runner_text))?; true } catch { _ => false }
+        if !ok1 || !ok2 { return err_json("bash: failed to write background job files in ${dir}") }
+        let c = std.sys.command("/bin/sh")
+        std.sys.arg(mut c, "-c")
+        std.sys.arg(mut c, "nohup /bin/sh '${runner_file}' >/dev/null 2>&1 & echo $$!")
+        let fallback = std.sys.Output { status: std.sys.Exit.Code { code: 127u8 }, stdout: "", stderr: "spawn failed", timed_out: false, elapsed_ms: 0 }
+        let o = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { kind, .. } => std.sys.Output { status: std.sys.Exit.Code { code: 124u8 }, stdout: "", stderr: "${kind.message()}", timed_out: kind is .TimedOut, elapsed_ms: 0 } }
+        let pid = std.text.trim(o.stdout.clone())
+        if pid.len() == 0u64 { return err_json("bash: failed to start background job: ${o.stderr}") }
+        let text = "started background job pid ${pid}; log: ${log_file}; status: ${status_file}"
+        return "{\"output\":${json_escape(text)},\"background\":true,\"pid\":${pid},\"log_path\":${json_escape(log_file)},\"status_path\":${json_escape(status_file)},\"running\":true}"
+    }
+    let default_ms = if is_search_command(command.clone()) { 10000u64 } else if is_network_command(command.clone()) { 30000u64 } else { 300000u64 }
+    let timeout_ms = if timeout_arg > 0u64 { timeout_arg } else { default_ms }
     let c = std.sys.command("/bin/sh")
     std.sys.arg(mut c, "-c")
-    std.sys.arg(mut c, command)
+    std.sys.arg(mut c, command.clone())
     std.sys.timeout(mut c, timeout_ms * 1000000u64)
     let fallback = std.sys.Output { status: std.sys.Exit.Code { code: 127u8 }, stdout: "", stderr: "spawn failed", timed_out: false, elapsed_ms: 0 }
+    let t0 = std.perf.now_ns()
     let o = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { kind, .. } => std.sys.Output { status: std.sys.Exit.Code { code: 124u8 }, stdout: "", stderr: "${kind.message()}", timed_out: kind is .TimedOut, elapsed_ms: 0 } }
+    let took_ms = (std.perf.now_ns() - t0) / 1000000u64
     let code = match o.status {
         std.sys.Exit.Code { code } => code.to_u64(),
         std.sys.Exit.Signal { number } => 128u64 + number.to_u64(),
         _ => 255u64,
     }
     let combined = "${o.stdout}${o.stderr}"
-    let clipped = clip_middle(combined, 30000u64)
-    let js = json_escape(clipped)
+    let max_chars = 12000u64
+    let truncated = combined.len() > max_chars
+    let full_path = if truncated { save_full_output(combined.clone(), output_dir(), "out") } else { "" }
+    let output = truncate_middle(combined, max_chars, full_path.clone())
+    let body = if std.text.trim(output.clone()).len() == 0u64 { "(no output)" } else { output.clone() }
+    let notes = ""
+    if o.timed_out {
+        let ts = std.text.show(timeout_ms / 1000u64)
+        if is_search_command(command.clone()) {
+            std.text.push(mut notes, "[search timeout: this search was stopped after ${ts}s instead of waiting the full timeout. Do not simply rerun it with a larger timeout. Use tools.search, narrow the path, exclude node_modules/.git/build/jobs, or limit git history by path/revision range.]")
+        } else if is_network_command(command.clone()) {
+            std.text.push(mut notes, "[network timeout: this download/install command was stopped after ${ts}s. Estimate its speed from what it already fetched and project the total time; if over 10 minutes, switch approach (faster mirror, smaller scope, or skip). Otherwise rerun with an explicit timeout (seconds) or background: true.]")
+        } else {
+            std.text.push(mut notes, "[timed out after ${ts}s: the command was stopped; background jobs it started are still running. If it needs longer, run it again with a larger timeout (seconds), or start it detached with background: true (or nohup CMD > /tmp/NAME.log 2>&1 &) and check status/log once later.]")
+        }
+    } else if code != 0u64 {
+        if code == 137u64 { std.text.push(mut notes, "[exit code 137: likely out-of-memory or killed; reduce parallelism or run sequentially before retrying.]") } else { std.text.push(mut notes, "[exit code ${std.text.show(code)}]") }
+    }
+    if !o.timed_out && took_ms >= 30000u64 { std.text.push(mut notes, "[took ${std.text.show(took_ms / 1000u64)}s]") }
+    let text = if notes.len() > 0u64 { "${body}\n${notes}" } else { body.clone() }
     let cs = std.text.show(code)
     let ts = if o.timed_out { "true" } else { "false" }
-    "{\"output\":${js},\"exit_code\":${cs},\"timed_out\":${ts}}"
+    let tr = if truncated { "true" } else { "false" }
+    let fp = if full_path.len() > 0u64 { ",\"full_output_path\":${json_escape(full_path.clone())}" } else { "" }
+    "{\"output\":${json_escape(text)},\"exit_code\":${cs},\"timed_out\":${ts},\"truncated\":${tr}${fp}}"
 }
 
 pub fn tool_read(args: str) -> str needs { std.sys.Fs } {
@@ -109,6 +251,148 @@ priv fn parent_dir(path: str) -> str {
     ""
 }
 
+/// Normalized line for similarity: lowercase ASCII, collapse whitespace, trim.
+priv fn norm_line(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let in_ws = false
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 32u8 || c == 9u8 || c == 13u8 || c == 10u8 {
+            if !in_ws && b.len() > 0u64 { b.push_byte(32u8) }
+            in_ws = true
+        } else {
+            b.push_byte(std.text.ascii_lower(c))
+            in_ws = false
+        }
+    }
+    std.text.trim(b.to_str() ?? "")
+}
+
+priv fn bigram_counts(s: str) -> Map<u64, u64> {
+    let m = Map.new<u64, u64>()
+    let n = s.len()
+    if n == 0u64 { return m }
+    if n == 1u64 { m.insert(s.byte(0).to_u64(), 1u64); return m }
+    let i = 0u64
+    while i + 1u64 < n {
+        let k = s.byte(i).to_u64() * 256u64 + s.byte(i + 1u64).to_u64()
+        let c = m.lookup(k) ?? 0u64
+        m.insert(k, c + 1u64)
+        i += 1u64
+    }
+    m
+}
+
+/// Dice similarity of character bigrams, 0..100.
+pub fn line_similarity(a: str, b: str) -> u64 {
+    let na = norm_line(a)
+    let nb = norm_line(b)
+    if na == nb { return 100u64 }
+    if na.len() == 0u64 || nb.len() == 0u64 { return 0u64 }
+    let ma = bigram_counts(na.clone())
+    let mb = bigram_counts(nb.clone())
+    let inter = 0u64
+    for k in mb.keys_view() {
+        let ca = ma.lookup(k.clone()) ?? 0u64
+        let cb = mb.lookup(k.clone()) ?? 0u64
+        inter += std.num.min(ca, cb)
+    }
+    let total = (na.len() - 1u64) + (nb.len() - 1u64)
+    if total == 0u64 { return 0u64 }
+    inter * 200u64 / total
+}
+
+priv fn snippet_lines(lines: Vec<str>, center: u64, radius: u64) -> str {
+    let from = if center > radius { center - radius } else { 0u64 }
+    let to = std.num.min(lines.len(), center + radius + 1u64)
+    let out = ""
+    let i = from
+    while i < to {
+        let ln = std.text.show(i + 1u64)
+        std.text.push(mut out, "    ${ln}: ${lines[i]}\n")
+        i += 1u64
+    }
+    out
+}
+
+/// Actionable hint for a failed edit: nearest real lines by similarity, or every duplicate location.
+pub fn edit_failure_hint(path: str, text: str, old: str, reason: str) -> str {
+    let lines = std.text.lines(text.clone())
+    let old_lines = std.text.lines(old.clone())
+    let no_write = " No changes from this edit call were written; earlier tool calls remain."
+    if reason == "not_found" {
+        let first_idx = 0u64
+        let found_line = false
+        for i in 0..old_lines.len() {
+            if std.text.trim(old_lines[i].clone()).len() > 0u64 { first_idx = i; found_line = true; break }
+        }
+        if !found_line { return "\n[edit hint] old string has no non-empty line; provide an exact non-empty oldText.${no_write}" }
+        let wanted = old_lines[first_idx].clone()
+        let best_score = 0u64
+        let best_line = 0u64
+        let has_best = false
+        for i in 0..lines.len() {
+            let s = line_similarity(wanted.clone(), lines[i].clone())
+            if s > best_score { best_score = s; best_line = i; has_best = true }
+        }
+        if !has_best || best_score < 20u64 {
+            return "\n[edit hint] old text was not found in ${path}. Re-read the intended lines with tools.read; oldText must match the current file exactly (including whitespace).${no_write}"
+        }
+        let out = "\n[edit hint] old text was not found in ${path}. Closest lines:"
+        let shown = 0u64
+        for i in 0..lines.len() {
+            let s = line_similarity(wanted.clone(), lines[i].clone())
+            if s >= 20u64 && s + 8u64 >= best_score && shown < 3u64 {
+                let ln = std.text.show(i + 1u64)
+                let pct = std.text.show(s)
+                let same = if lines[i].clone() == wanted.clone() { " (100% text match; whitespace/case differs)" } else { "" }
+                std.text.push(mut out, "\n  line ${ln} (${pct}% line match)${same}:\n${snippet_lines(lines.clone(), i, 2u64)}")
+                shown += 1u64
+            }
+        }
+        // likely mismatch: first differing line between old and file at the best offset
+        let base_idx = if best_line >= first_idx { best_line - first_idx } else { 0u64 }
+        let k = first_idx
+        while k < old_lines.len() {
+            let fi = base_idx + k
+            if fi >= lines.len() {
+                std.text.push(mut out, "\nLikely mismatch: oldText line ${std.text.show(k + 1u64)} is past the end of the file (${std.text.show(lines.len())} lines).")
+                break
+            }
+            if std.text.trim(old_lines[k].clone()) != std.text.trim(lines[fi].clone()) {
+                let a = std.text.trim(old_lines[k].clone())
+                let b = std.text.trim(lines[fi].clone())
+                if a != b {
+                    std.text.push(mut out, "\nLikely mismatch: oldText line ${std.text.show(k + 1u64)} differs from file line ${std.text.show(fi + 1u64)}.")
+                    break
+                }
+            }
+            k += 1u64
+        }
+        let ro = if best_line > 1u64 { best_line - 1u64 } else { 0u64 }
+        let rl = std.num.min(200u64, std.num.max(1u64, old_lines.len() + 4u64))
+        let qp = json_escape(path.clone())
+        std.text.push(mut out, "\nRe-read this range with tools.read({path: ${qp}, offset: ${std.text.show(ro)}, limit: ${std.text.show(rl)}}), then copy oldText exactly from the current file.${no_write}")
+        return out
+    }
+    if reason == "multiple" {
+        let out = "\n[edit hint] old text occurs more than once in ${path}; every match location:"
+        let i = 0u64
+        let hits = 0u64
+        while i < lines.len() && hits < 10u64 {
+            if lines[i].clone().contains(old.clone()) || std.text.trim(lines[i].clone()) == std.text.trim(old.clone()) {
+                let ln = std.text.show(i + 1u64)
+                std.text.push(mut out, "\n  line ${ln}: ${lines[i]}")
+                hits += 1u64
+            }
+            i += 1u64
+        }
+        std.text.push(mut out, "\nMake oldText unique by including more surrounding lines (copy them exactly from tools.read).${no_write}")
+        return out
+    }
+    ""
+}
+
 pub fn tool_edit(args: str) -> str needs { std.sys.Fs } {
     let path = arg_str(args, "path") ?? ""
     let old = arg_str(args, "old") ?? ""
@@ -125,8 +409,14 @@ pub fn tool_edit(args: str) -> str needs { std.sys.Fs } {
         from = hit + old.len()
         if from > text.len() { scanning = false }
     }
-    if count == 0u64 { return err_json("edit: old string not found in ${path}") }
-    if count > 1u64 { return err_json("edit: old string occurs ${std.text.show(count)} times in ${path}; make it unique") }
+    if count == 0u64 {
+        let hint = edit_failure_hint(path.clone(), text.clone(), old.clone(), "not_found")
+        return err_json("edit: old string not found in ${path}${hint}")
+    }
+    if count > 1u64 {
+        let hint = edit_failure_hint(path.clone(), text.clone(), old.clone(), "multiple")
+        return err_json("edit: old string occurs ${std.text.show(count)} times in ${path}; make it unique${hint}")
+    }
     let updated = std.text.replace(text, old, new)
     let ok = try { std.sys.Fs.write(path, std.bytes.of_str(updated))?; true } catch { _ => false }
     if !ok { return err_json("edit: failed to write ${path}") }
@@ -217,7 +507,7 @@ pub fn tool_checklist(args: str) -> str {
     res
 }
 
-pub fn tool_dispatch(name: str, args: str) -> str needs { std.sys.Fs, std.sys.Process } {
+pub fn tool_dispatch(name: str, args: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     if name == "bash" { return tool_bash(args) }
     if name == "read" { return tool_read(args) }
     if name == "write" { return tool_write(args) }

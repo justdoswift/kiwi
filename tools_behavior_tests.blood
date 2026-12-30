@@ -1,0 +1,75 @@
+namespace sweetest
+
+test "truncate_middle cuts on line boundaries and names omitted lines" {
+    let lines = ""
+    for i in 0..200u64 { std.text.push(mut lines, "line-${std.text.show(i)}\n") }
+    let out = truncate_middle(lines.clone(), 500u64, "/tmp/full.log")
+    assert out.contains("[... ")
+    assert out.contains("chars omitted (lines ")
+    assert out.contains("of 200).")
+    assert out.contains("Full output (200 lines): /tmp/full.log")
+    assert out.starts_with("line-0\n")
+    assert out.ends_with("line-199\n")
+    assert count_lines(lines.clone()) == 200u64
+    assert count_lines("a\nb".clone()) == 2u64
+    assert truncate_middle("short".clone(), 500u64, "") == "short"
+}
+
+test "line similarity and edit hints" {
+    assert line_similarity("  let x = 1;".clone(), "let x = 1;".clone()) == 100u64
+    assert line_similarity("let x = 1;".clone(), "let y = 2;".clone()) < 100u64
+    let hint = edit_failure_hint("f.txt".clone(), "alpha\n  beta = 2;\ngamma\n".clone(), "beta = 2;\nmissing\n".clone(), "not_found")
+    assert hint.contains("[edit hint]")
+    assert hint.contains("line 2")
+    assert hint.contains("tools.read")
+    let dup = edit_failure_hint("f.txt".clone(), "a\nx\nb\nx\n".clone(), "x".clone(), "multiple")
+    assert dup.contains("line 2") && dup.contains("line 4")
+}
+
+test "bash background starts a job and writes status/log" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("sweetest")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("SWEETEST_OUTPUT_DIR", dir.clone())
+            let r = tool_dispatch("bash", r#"{"command":"echo bg-hello; echo bg-err 1>&2","background":true}"#)
+            assert r.contains("\"background\":true")
+            assert r.contains("\"pid\":")
+            assert r.contains("log_path")
+            let logp = arg_str(r.clone(), "log_path") ?? ""
+            let statp = arg_str(r.clone(), "status_path") ?? ""
+            assert logp.len() > 0u64 && statp.len() > 0u64
+            let waited = 0u64
+            let done = false
+            while waited < 50u64 && !done {
+                std.time.sleep(std.time.millis(100))
+                waited += 1u64
+                if (try { std.sys.Fs.exists(statp.clone())? } catch { _ => false }) { done = true }
+            }
+            assert done
+            let log = try { std.sys.Fs.read_text(logp.clone())? } catch { _ => "" }
+            assert log.contains("bg-hello")
+            assert log.contains("bg-err")
+        }
+    }
+}
+
+test "bash output over limit truncates with full output path" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("sweetest")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("SWEETEST_OUTPUT_DIR", dir.clone())
+            let r = tool_dispatch("bash", r#"{"command":"i=0; while [ $i -lt 3000 ]; do echo line-$i; i=$((i+1)); done"}"#)
+            assert r.contains("\"truncated\":true")
+            assert r.contains("full_output_path")
+            let fp = arg_str(r.clone(), "full_output_path") ?? ""
+            assert fp.len() > 0u64
+            let full = try { std.sys.Fs.read_text(fp.clone())? } catch { _ => "" }
+            assert full.contains("line-0")
+            assert full.contains("line-2999")
+        }
+    }
+}
