@@ -79,12 +79,14 @@ pub fn help_text() -> str {
     std.text.push(mut s, "  sweetest agent [--session <id>] [--resume <id>] [--max-turns N] <prompt> [max_turns]\n")
     std.text.push(mut s, "  sweetest chat <prompt>\n")
     std.text.push(mut s, "  sweetest sessions\n")
+    std.text.push(mut s, "  sweetest serve --stdio\n")
     std.text.push(mut s, "  sweetest js\n")
     std.text.push(mut s, "  sweetest --version | --help\n\n")
     std.text.push(mut s, "Commands:\n")
     std.text.push(mut s, "  agent     Run the coding agent loop on a prompt; traces go to $$SWEETEST_LOG_DIR (or ~/.local/share/sweetest/logs)\n")
     std.text.push(mut s, "  chat      One streaming chat completion (smoke test)\n")
     std.text.push(mut s, "  sessions  List saved agent sessions\n")
+    std.text.push(mut s, "  serve     JSONL protocol over stdio (stdin requests, stdout events/responses); used by the Candy client\n")
     std.text.push(mut s, "  js        Run a tiny embedded QuickJS demo\n\n")
     std.text.push(mut s, "Agent flags:\n")
     std.text.push(mut s, "  --session <id>   Save this run under session <id> (continues it if it exists)\n")
@@ -135,6 +137,16 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fa
             provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
                 let out = smoke_chat(prompt)?
                 std.sys.Stdio.write_out(out)?
+            }
+        }
+    } else if cmd == "serve" {
+        provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+            provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
+                provide { Qjs } {
+                    let rc = serve_main()
+                    std.sys.Stdio.write_out("")?
+                    let _ = rc
+                }
             }
         }
     } else if cmd == "agent" {

@@ -116,3 +116,19 @@ PYTHONPATH=$PWD/eval/harbor harbor run \
 
 Results so far: see `eval/FHT_RESULTS.md` (n=5: bun 0/5, failed mean 3.8; cargo 0/5, failed mean 10.0;
 Sweet 0.0.94 baseline 0/5 with 2.4 / 7.4).
+
+## serve --stdio (Candy client protocol)
+
+`sweetest serve` speaks JSONL over stdio: stdin takes one request object per line, stdout emits
+events and responses (nothing else is written to stdout; traces still go to `SWEETEST_LOG_DIR`).
+
+Requests: `{"id":1,"method":"ping"}`, `session.list`, `session.new`, `session.load` (`session`),
+`session.send` (`session`, `prompt`, optional `max_turns`).
+
+Responses: `{"type":"response","id":1,"ok":true,"result":...}`.
+
+Events during `session.send`: `turn.start`, `text.delta` (`text`), `content.end`, `tool.start`
+(`id`, `name`, `args`), `tool.end` (`ok`, `duration_ms`, `output`, `error`, `nested`), `turn.end`
+(`prompt_tokens`, `completion_tokens`), `error`, `run.end` (`turns`, `elapsed_ms`, token totals).
+The process announces itself with `{"type":"ready"}`. Requests are handled one at a time.
+

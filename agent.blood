@@ -190,7 +190,27 @@ pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs 
     run_agent_ex(cfg, user_prompt, max_turns, 0u64, "")?
 }
 
+/// CLI entry: streams content deltas to stderr when it is a TTY (or SWEETEST_STREAM=1), like before events existed.
 pub fn run_agent_ex(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64, session_path: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
+    let stream_env = env_or("SWEETEST_STREAM", "auto")
+    let stream_on = if stream_env == "1" { true } else if stream_env == "0" { false } else { std.sys.Stdio.is_tty(2) }
+    run_agent_ex_sink(cfg, user_prompt, max_turns, depth, session_path, |kind: str, data: str| -> bool {
+        if kind == "text.delta" {
+            if stream_on {
+                let _ = try { std.sys.Stdio.write_err_bytes(data.clone())?; true } catch { _ => false }
+            }
+        } else if kind == "content.end" {
+            if stream_on {
+                let _ = try { std.sys.Stdio.write_err_bytes("\n")?; true } catch { _ => false }
+            }
+        }
+        true
+    })?
+}
+
+/// Runs the agent and reports structured events to on_event(kind, data).
+/// For kind "text.delta" data is the raw content delta; otherwise data is a JSON object body (no braces).
+pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64, session_path: str, on_event: |str, str| -> bool) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
     let log_dir = trace_dir()
     let mode = if depth == 0u64 { "agent" } else { "subagent" }
     let tr = trace_open(log_dir.clone(), mode)
@@ -276,24 +296,16 @@ pub fn run_agent_ex(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64
         if ephemeral.len() > 0u64 { std.text.push(mut joined, ephemeral.clone()) }
         let body = build_request_body(cfg, joined, tools_json.clone())
         trace_emit(mut tr, "turn_start", "\"turn\":${std.text.show(turn)},\"messages\":${std.text.show(msgs.len())},\"request_chars\":${std.text.show(body.len())}")
+        let _ = on_event("turn.start", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)}")
         let r = LlmReply {}
         let attempt = 0u64
         let max_attempts = 5u64
         let retry_base_ms = std.num.parse_u64(env_or("SWEETEST_RETRY_BASE_MS", "1000")) ?? 1000u64
-        let stream_env = env_or("SWEETEST_STREAM", "auto")
-        let stream_on = if stream_env == "1" { true } else if stream_env == "0" { false } else { std.sys.Stdio.is_tty(2) }
         let got_reply = false
         while attempt < max_attempts && !got_reply {
             attempt += 1u64
             r = try {
-                if stream_on {
-                    chat_stream(cfg, body.clone(), |d: str| -> bool {
-                        let _ = try { std.sys.Stdio.write_err_bytes(d.clone())?; true } catch { _ => false }
-                        true
-                    })?
-                } else {
-                    chat_stream(cfg, body.clone(), |d: str| -> bool { d.len() >= 0u64 })?
-                }
+                chat_stream(cfg, body.clone(), |d: str| -> bool { on_event("text.delta", d) })?
             } catch {
                 _ => {
                     let e = LlmReply {}
@@ -316,8 +328,8 @@ pub fn run_agent_ex(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64
             got_reply = true
         }
         total_request_ms += r.duration_ms
-        if stream_on && r.status == 200u16 && r.content.len() > 0u64 {
-            let _ = try { std.sys.Stdio.write_err_bytes("\n")?; true } catch { _ => false }
+        if r.status == 200u16 && r.content.len() > 0u64 {
+            let _ = on_event("content.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)}")
         }
         last_prompt_tokens = r.prompt_tokens
         total_prompt += r.prompt_tokens
@@ -326,11 +338,13 @@ pub fn run_agent_ex(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64
         if r.status == 200u16 && r.finish_reason.len() == 0u64 {
             error_msg = "stream interrupted (no finish_reason) after ${std.text.show(attempt)} attempts"
             trace_emit(mut tr, "error", "\"where\":\"stream\",\"turn\":${std.text.show(turn)},\"reason\":\"no finish_reason\"")
+            let _ = on_event("error", "\"where\":\"stream\",\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"message\":${json_escape(error_msg.clone())}")
             break
         }
         if r.status != 200u16 {
             error_msg = "HTTP ${std.text.show(r.status)}: ${clip_middle(r.error.clone(), 2000u64)}"
             trace_emit(mut tr, "error", "\"where\":\"request\",\"turn\":${std.text.show(turn)},\"status\":${std.text.show(r.status)},\"body\":${json_escape(clip_middle(r.error.clone(), 2000u64))}")
+            let _ = on_event("error", "\"where\":\"request\",\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"status\":${std.text.show(r.status)},\"message\":${json_escape(clip_middle(r.error.clone(), 2000u64))}")
             break
         }
         last_assistant_had_text = r.content.len() > 0u64
@@ -368,6 +382,7 @@ pub fn run_agent_ex(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64
             total_tool_calls += 1u64
             let code = arg_str(tc.arguments.clone(), "code") ?? ""
             trace_emit(mut tr, "tool_call_start", "\"turn\":${std.text.show(turn)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"code\":${json_escape(clip_middle(code.clone(), 8000u64))}")
+            let _ = on_event("tool.start", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"args\":${json_escape(clip_middle(tc.arguments.clone(), 4000u64))}")
             let t_tool = std.perf.now_ns()
             let out = if tc.name == "codemode" {
                 eval_js(h, code, 600000u32)?
@@ -380,7 +395,7 @@ pub fn run_agent_ex(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64
                     trace_emit(mut tr, "subagent_start", "\"turn\":${std.text.show(turn)},\"prompt\":${json_escape(clip_middle(sprompt.clone(), 2000u64))}")
                     let t_sub = std.perf.now_ns()
                     let sub_cfg = LlmConfig { base_url: cfg.base_url.clone(), api_key: cfg.api_key.clone(), model: cfg.model.clone(), max_tokens: cfg.max_tokens }
-                    let sub_out = run_agent_ex(sub_cfg, sprompt.clone(), smax, depth + 1u64, "")?
+                    let sub_out = run_agent_ex_sink(sub_cfg, sprompt.clone(), smax, depth + 1u64, "", on_event)?
                     let sub_ms = (std.perf.now_ns() - t_sub) / 1000000u64
                     trace_emit(mut tr, "subagent_end", "\"turn\":${std.text.show(turn)},\"duration_ms\":${std.text.show(sub_ms)},\"chars\":${std.text.show(sub_out.len())}")
                     "{\"ok\":true,\"output\":${json_escape(clip_middle(sub_out.clone(), 60000u64))},\"subagent_ms\":${std.text.show(sub_ms)}}"
@@ -403,6 +418,7 @@ pub fn run_agent_ex(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64
             }
             let oks = if ei.ok { "true" } else { "false" }
             trace_emit(mut tr, "tool_call_end", "\"turn\":${std.text.show(turn)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"duration_ms\":${std.text.show(tool_ms)},\"ok\":${oks},\"output_chars\":${std.text.show(ei.output.len())},\"error\":${json_escape(clip_middle(ei.error.clone(), 2000u64))},\"nested\":[${nested_str}]")
+            let _ = on_event("tool.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"ok\":${oks},\"duration_ms\":${std.text.show(tool_ms)},\"output\":${json_escape(clip_middle(ei.output.clone(), 60000u64))},\"error\":${json_escape(clip_middle(ei.error.clone(), 2000u64))},\"nested\":[${nested_str.clone()}]")
             let content = if ei.ok { ei.output.clone() } else { "{\"ok\":false,\"error\":${json_escape(clip_middle(ei.error.clone(), 2000u64))}}" }
             let clipped = clip_middle(content, 60000u64)
             let oc = json_escape(clipped)
@@ -410,9 +426,11 @@ pub fn run_agent_ex(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64
             msgs.push("{\"role\":\"tool\",\"tool_call_id\":${cid},\"content\":${oc}}")
         }
         trace_emit(mut tr, "turn_end", "\"turn\":${std.text.show(turn)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)}")
+        let _ = on_event("turn.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)}")
         if session_path.len() > 0u64 { let _ = session_save(session_path.clone(), msgs.clone()) }
     }
     let elapsed = trace_elapsed_ms(tr)
+    let _ = on_event("run.end", "\"depth\":${std.text.show(depth)},\"turns\":${std.text.show(turn)},\"elapsed_ms\":${std.text.show(elapsed)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"tool_calls\":${std.text.show(total_tool_calls)},\"nested_tool_calls\":${std.text.show(total_nested)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}")
     trace_emit(mut tr, "trace_end", "\"elapsed_ms\":${std.text.show(elapsed)},\"turns\":${std.text.show(turn)},\"requests\":${std.text.show(turn)},\"tool_calls\":${std.text.show(total_tool_calls)},\"nested_tool_calls\":${std.text.show(total_nested)},\"request_ms\":${std.text.show(total_request_ms)},\"tool_ms\":${std.text.show(total_tool_ms)},\"nested_ms\":${std.text.show(total_nested_ms)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}")
     if tr.enabled {
         let summary = "{\"type\":\"session_summary\",\"mode\":\"agent\",\"trace_file\":${json_escape(tr.path.clone())},\"model\":${json_escape(cfg.model.clone())},\"elapsed_ms\":${std.text.show(elapsed)},\"turns\":${std.text.show(turn)},\"requests\":${std.text.show(turn)},\"tool_calls\":${std.text.show(total_tool_calls)},\"nested_tool_calls\":${std.text.show(total_nested)},\"request_ms\":${std.text.show(total_request_ms)},\"tool_ms\":${std.text.show(total_tool_ms)},\"nested_ms\":${std.text.show(total_nested_ms)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}}\n"
