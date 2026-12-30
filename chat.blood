@@ -1,0 +1,29 @@
+namespace sweetest
+
+fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var(name) ?? fallback
+}
+
+/// Builds a minimal OpenAI-compatible streaming chat request body for a single user prompt.
+pub fn simple_chat_body(model: str, prompt: str, max_tokens: u64) -> str {
+    let p = json_escape(prompt)
+    let m = json_escape(model)
+    let mt = std.text.show(max_tokens)
+    "{\"model\":${m},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":${mt},\"messages\":[{\"role\":\"user\",\"content\":${p}}]}"
+}
+
+pub fn smoke_chat(prompt: str) -> str needs { http.Client, std.sys.Env } fails { http.ClientError, http.InvalidHeader, http.BadReply } {
+    let cfg = LlmConfig {
+        base_url: env_or("SWEETEST_BASE_URL", "http://127.0.0.1:3425/v1"),
+        api_key: env_or("SWEETEST_API_KEY", "magpie"),
+        model: env_or("SWEETEST_MODEL", "openkodo/deepseek-v4.1-flash-1214"),
+        max_tokens: 256u64,
+    }
+    let body = simple_chat_body(cfg.model, prompt, cfg.max_tokens)
+    let deltas: Vec<str> = []
+    let r = chat_stream(cfg, body, |d: str| -> bool {
+        deltas.push(d.clone())
+        true
+    })?
+    "status=${std.text.show(r.status)} finish=${r.finish_reason} prompt_tokens=${std.text.show(r.prompt_tokens)} completion_tokens=${std.text.show(r.completion_tokens)}\n---\n${r.content}\n"
+}

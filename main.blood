@@ -95,12 +95,24 @@ pub fn eval_js(h: QjsHandle, code: str, timeout_ms: u32) -> str needs { Qjs } fa
     std.text.from_utf8_slice(out.view_of()[0..len])?
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    provide { Qjs } {
-        let h = Qjs.qjs_new(64 * 1024 * 1024, 512 * 1024) ?? return
-        defer Qjs.qjs_free(h)
-        let r = eval_js(h, "text(\"hello from quickjs: \" + (1 + 2));", 5000)?
-        std.sys.Stdio.write_out(r)?
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, http.ClientError, http.InvalidHeader, http.BadReply } {
+    let args = std.os.args()
+    let cmd = if args.len() > 0u64 { args[0].clone() } else { "js".clone() }
+    if cmd == "chat" {
+        let prompt = if args.len() > 1u64 { args[1].clone() } else { "Say hi in 3 words.".clone() }
+        provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+            provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
+                let out = smoke_chat(prompt)?
+                std.sys.Stdio.write_out(out)?
+            }
+        }
+    } else {
+        provide { Qjs } {
+            let h = Qjs.qjs_new(64 * 1024 * 1024, 512 * 1024) ?? return
+            defer Qjs.qjs_free(h)
+            let r = eval_js(h, "text(\"hello from quickjs: \" + (1 + 2));", 5000)?
+            std.sys.Stdio.write_out(r)?
+        }
     }
 }
 

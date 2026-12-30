@@ -1,0 +1,120 @@
+namespace sweetest
+
+/// LLM endpoint settings (OpenAI-compatible chat completions).
+pub struct LlmConfig {
+    pub base_url: str
+    pub api_key: str
+    pub model: str
+    pub max_tokens: u64 = 8192
+}
+
+pub struct ToolCall {
+    pub id: str
+    pub name: str
+    pub arguments: str
+}
+
+pub struct LlmReply {
+    pub content: str = ""
+    pub tool_calls: Vec<ToolCall> = []
+    pub finish_reason: str = ""
+    pub prompt_tokens: u64 = 0
+    pub completion_tokens: u64 = 0
+    pub status: u16 = 0
+    pub error: str = ""
+}
+
+priv struct Acc {
+    content: str = ""
+    calls: Vec<ToolCall> = []
+    finish: str = ""
+    prompt_tokens: u64 = 0
+    completion_tokens: u64 = 0
+}
+
+/// Applies one `choices[0].delta` chunk (OpenAI streaming format) to `acc`.
+priv fn apply_chunk(mut acc: Acc, data: str) fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(data)
+    let c = std.json.Cursor.new(bytes)
+    if c.opt_field("usage")? is .Some(u) {
+        if u.opt_u64("prompt_tokens")? is .Some(n) { acc.prompt_tokens = n }
+        if u.opt_u64("completion_tokens")? is .Some(n) { acc.completion_tokens = n }
+    }
+    if c.opt_field("choices")? is .Some(choices) {
+        let it = choices
+        while it.next_elem()? is .Some(ch) {
+            if ch.opt_str("finish_reason")? is .Some(fr) { acc.finish = fr }
+            if ch.opt_field("delta")? is .Some(delta) {
+                if delta.opt_str("content")? is .Some(t) { std.text.push(mut acc.content, t) }
+                if delta.opt_field("tool_calls")? is .Some(tcs) {
+                    let tit = tcs
+                    while tit.next_elem()? is .Some(tc) {
+                        let idx = tc.opt_u64("index")? ?? 0u64
+                        while acc.calls.len() <= idx { acc.calls.push(ToolCall { id: "", name: "", arguments: "" }) }
+                        if tc.opt_str("id")? is .Some(v) { if v.len() > 0u64 { acc.calls[idx].id = v } }
+                        if tc.opt_field("function")? is .Some(f) {
+                            if f.opt_str("name")? is .Some(n) { if n.len() > 0u64 { std.text.push(mut acc.calls[idx].name, n) } }
+                            if f.opt_str("arguments")? is .Some(a) { std.text.push(mut acc.calls[idx].arguments, a) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Streams one chat completion over SSE. `on_delta` sees each content delta; return false to stop early.
+pub fn chat_stream(cfg: LlmConfig, body: str, on_delta: |str| -> bool) -> LlmReply needs { http.Client } fails { http.ClientError, http.InvalidHeader, http.BadReply } {
+    let url = "${cfg.base_url}/chat/completions"
+    let req = http.ClientRequest.post(url)
+        .with_json_body(body)
+        .with_header("Authorization", "Bearer ${cfg.api_key}")?
+        .with_header("Accept", "text/event-stream")?
+        .with_timeout(http.ClientTimeout.streaming())
+        .with_max_response_bytes(64u64 * 1024u64 * 1024u64)
+    let opened = http.Client.open(req)?
+    let (status, _headers, handle) = http.OpenedResponse.into_parts(move opened)
+    defer http.Client.close_body_quiet(move handle)
+    let acc = Acc {}
+    let reply = LlmReply {}
+    reply.status = status
+    if status != 200u16 {
+        let err_body = std.bytes.Bytes.new()
+        let done = false
+        while !done {
+            let chunk = http.Client.read_body(mut handle, 65536u64)?
+            if chunk.data.len() > 0u64 { err_body.push_bytes(chunk.data.view_of()) }
+            if chunk.done { break }
+        }
+        reply.error = err_body.to_str() ?? ""
+        reply.finish_reason = "http_error"
+        return reply
+    }
+    let parser = http.SseParser.new()
+    let finished = false
+    while !finished {
+        let chunk = http.Client.read_body(mut handle, 65536u64)?
+        let data = chunk.data
+        if data.len() > 0u64 {
+            let at = 0u64
+            let more = true
+            while more {
+                let ev = parser.step(data.view_of(), mut at)?
+                if ev is .Some(e) {
+                    if e.data == "[DONE]" { more = false } else {
+                        try { apply_chunk(mut acc, e.data)? } catch { std.json.Bad { .. } => { } }
+                    }
+                } else {
+                    more = false
+                }
+            }
+        }
+        if chunk.done { finished = true }
+    }
+    reply.content = acc.content
+    reply.tool_calls = acc.calls
+    reply.finish_reason = acc.finish
+    reply.prompt_tokens = acc.prompt_tokens
+    reply.completion_tokens = acc.completion_tokens
+    reply
+}
