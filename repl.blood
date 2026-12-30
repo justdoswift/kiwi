@@ -1,0 +1,50 @@
+namespace sweetest
+
+/// Interactive REPL: read a line from stdin, run one agent turn with a persistent
+/// session, stream the reply to stdout, repeat until /exit or EOF.
+pub fn repl_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
+    let _ = try { std.sys.Stdio.write_out("sweetest 0.0.1 - interactive session ${sid}\n")?; true } catch { _ => false }
+    let _ = try { std.sys.Stdio.write_out("type /exit or Ctrl-D to quit\n")?; true } catch { _ => false }
+    let pending = ""
+    let running = true
+    while running {
+        let _ = try { std.sys.Stdio.write_out("\nyou> ")?; true } catch { _ => false }
+        let line = ""
+        let got = false
+        while !got {
+            let nl = pending.len()
+            let i = 0u64
+            while i < pending.len() {
+                if pending.byte(i) == 10u8 { nl = i; i = pending.len() } else { i += 1u64 }
+            }
+            if nl < pending.len() {
+                line = pending[0u64..nl].clone()
+                pending = pending[nl + 1u64..pending.len()].clone()
+                got = true
+            } else {
+                let b = std.bytes.Bytes.new()
+                let n = try { std.sys.Stdio.read_in(mut b)? } catch { _ => 0u64 }
+                if n == 0u64 { running = false; break }
+                let chunk = b.to_str() ?? ""
+                std.text.push(mut pending, chunk.clone())
+            }
+        }
+        if !running { break }
+        let t = std.text.trim(line.clone())
+        if t.len() == 0u64 { continue }
+        if t == "/exit" || t == "/quit" { break }
+        let _ = try { std.sys.Stdio.write_out("")?; true } catch { _ => false }
+        let out = run_agent_ex_sink(cfg.clone(), t.clone(), max_turns, 0u64, spath.clone(), |kind: str, data: str| -> bool {
+            if kind == "text.delta" {
+                let _ = try { std.sys.Stdio.write_out(data.clone())?; true } catch { _ => false }
+            } else if kind == "content.end" {
+                let _ = try { std.sys.Stdio.write_out("\n")?; true } catch { _ => false }
+            }
+            true
+        })?
+        if out.len() > 0u64 {
+            let _ = try { std.sys.Stdio.write_out("\n")?; true } catch { _ => false }
+        }
+    }
+    0u8
+}

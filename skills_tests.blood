@@ -1,0 +1,48 @@
+namespace sweetest
+
+test "skill frontmatter parses folded description and schedule" {
+    let text = "---\nname: demo-skill\ndescription: >-\n  Use for demo tasks\n  that need care.\nschedule: \"After execute completes\"\n---\n\n# Demo\nBody text here.\n"
+    let info = parse_skill_frontmatter(text, "/tmp/demo/SKILL.md")
+    assert info.name == "demo-skill"
+    assert info.description == "Use for demo tasks that need care."
+    assert info.schedule == "After execute completes"
+    assert info.path == "/tmp/demo/SKILL.md"
+}
+
+test "skills metadata is loaded but body stays on disk" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("sweetest-skills")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = std.test.TempDir.path(t)
+        let dir = "${root}/.agents/skills/demo"
+        let _ = std.sys.Fs.make_dir_all(dir.clone())?
+        let md = "---\nname: demo\ndescription: Demo skill description.\n---\n\nBODY_SECRET_LINE\n"
+        let _ = std.sys.Fs.write("${dir}/SKILL.md", std.bytes.of_str(md))?
+        let meta = skills_metadata(root.clone())
+        assert meta.contains("demo")
+        assert meta.contains("Demo skill description.")
+        assert meta.contains("SKILL.md:")
+        assert !meta.contains("BODY_SECRET_LINE")
+        let lst = skills_list_text(root.clone())
+        assert lst.contains("demo")
+        let infos = list_skills(root.clone())
+        assert infos.len() == 1u64
+        assert infos[0].name == "demo"
+    }
+}
+
+test "no skill dir yields empty metadata" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("sweetest-skills")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = std.test.TempDir.path(t)
+        assert skills_metadata(root.clone()) == ""
+        assert skills_list_text(root.clone()) == "no skills\n"
+    }
+}
+
+test "subagent tool accepts model override" {
+    let tj = subagent_tool_json()
+    assert tj.contains("\"model\"")
+    assert subagent_guidance().contains("model")
+}

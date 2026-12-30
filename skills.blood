@@ -1,0 +1,140 @@
+namespace sweetest
+
+/// Resolved skill metadata from a SKILL.md frontmatter block.
+pub struct SkillInfo {
+    name: str = ""
+    description: str = ""
+    schedule: str = ""
+    path: str = ""
+}
+
+priv fn split_colon(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start = 0u64
+    let i = 0u64
+    while i < s.len() {
+        if s.byte(i) == 58u8 {
+            out.push(s[start..i].clone())
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    out.push(s[start..s.len()].clone())
+    out
+}
+
+/// Directories scanned for skills: $SWEETEST_SKILLS_DIR (colon separated) or <cwd>/.agents/skills.
+pub fn skills_dirs(cwd: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    if std.sys.Env.var("SWEETEST_SKILLS_DIR") is .Some(v) {
+        for d in split_colon(v.clone()) {
+            if d.len() > 0u64 { out.push(d.clone()) }
+        }
+        return out
+    }
+    if cwd.len() > 0u64 { out.push("${cwd}/.agents/skills") }
+    out
+}
+
+priv fn unquote(s: str) -> str {
+    let t = std.text.trim(s.clone())
+    if t.len() >= 2u64 {
+        let f = t.byte(0u64)
+        let l = t.byte(t.len() - 1u64)
+        if (f == 34u8 && l == 34u8) || (f == 39u8 && l == 39u8) {
+            return t[1u64..t.len() - 1u64].clone()
+        }
+    }
+    t
+}
+
+pub fn parse_skill_frontmatter(text: str, path: str) -> SkillInfo {
+    let name = ""
+    let desc = ""
+    let sched = ""
+    let lines = std.text.lines(text)
+    if lines.len() == 0u64 || std.text.trim(lines[0].clone()) != "---" {
+        return SkillInfo { name: name.clone(), description: desc.clone(), schedule: sched.clone(), path: path.clone() }
+    }
+    let i = 1u64
+    let key = ""
+    while i < lines.len() {
+        let raw = lines[i].clone()
+        let t = std.text.trim(raw.clone())
+        if t == "---" { break }
+        let indented = raw.len() > 0u64 && (raw.byte(0u64) == 32u8 || raw.byte(0u64) == 9u8)
+        if indented && key.len() > 0u64 {
+            if t.len() > 0u64 {
+                if key == "description" {
+                    if desc.len() > 0u64 { std.text.push(mut desc, " ") }
+                    std.text.push(mut desc, t.clone())
+                } else if key == "schedule" {
+                    if sched.len() > 0u64 { std.text.push(mut sched, " ") }
+                    std.text.push(mut sched, t.clone())
+                }
+            }
+        } else if t.starts_with("name:") {
+            key = "name"
+            name = unquote(t[5u64..t.len()].clone())
+        } else if t.starts_with("description:") {
+            key = "description"
+            let v = std.text.trim(t[12u64..t.len()].clone())
+            if v != ">-" && v != ">" && v != "|" && v != "|-" { desc = unquote(v.clone()) }
+        } else if t.starts_with("schedule:") {
+            key = "schedule"
+            let v = std.text.trim(t[9u64..t.len()].clone())
+            if v != ">-" && v != ">" && v != "|" && v != "|-" { sched = unquote(v.clone()) }
+        } else if t.len() > 0u64 && !t.starts_with("#") {
+            key = ""
+        }
+        i += 1u64
+    }
+    SkillInfo { name: name.clone(), description: desc.clone(), schedule: sched.clone(), path: path.clone() }
+}
+
+/// Lists skill directories in order; first match wins for duplicate names.
+pub fn list_skills(cwd: str) -> Vec<SkillInfo> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<SkillInfo> = []
+    let seen: Vec<str> = []
+    for d in skills_dirs(cwd) {
+        let entries = try { std.sys.Fs.list(d.clone())? } catch { _ => { let e: Vec<std.sys.DirEntry> = []; e } }
+        for e in entries {
+            if !(e.kind is .Dir) { continue }
+            let path = "${d}/${e.name}/SKILL.md"
+            let text = try { std.sys.Fs.read_text(path.clone())? } catch { _ => continue }
+            let info = parse_skill_frontmatter(text, path.clone())
+            if info.name.len() == 0u64 { continue }
+            let dup = false
+            for n in seen { if n == info.name { dup = true } }
+            if dup { continue }
+            seen.push(info.name.clone())
+            out.push(info)
+        }
+    }
+    out
+}
+
+/// Metadata-only prompt section (Noodle-style three-level loading: only name/description are
+/// always in context; the SKILL.md body is read on demand from the path shown).
+pub fn skills_metadata(cwd: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let skills = list_skills(cwd)
+    if skills.len() == 0u64 { return "" }
+    let s = "## Skills\n\nSkills hold task-specific instructions in a SKILL.md file. Only each skill's name and description are loaded here. When a task matches a skill's description, read its SKILL.md at the path shown before acting (that loads the body), and read its references/ or scripts/ only when you actually need them.\n\n<available_skills>\n"
+    for sk in skills {
+        let d = clip_middle(sk.description.clone(), 500u64)
+        std.text.push(mut s, "- ${sk.name}: ${d} (SKILL.md: ${sk.path})\n")
+    }
+    std.text.push(mut s, "</available_skills>")
+    s
+}
+
+pub fn skills_list_text(cwd: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let skills = list_skills(cwd)
+    if skills.len() == 0u64 { return "no skills\n" }
+    let out = ""
+    for sk in skills {
+        let sch = if sk.schedule.len() > 0u64 { " [schedule: ${sk.schedule}]" } else { "" }
+        std.text.push(mut out, "${sk.name}${sch}\n  ${sk.description}\n  ${sk.path}\n")
+    }
+    out
+}

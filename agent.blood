@@ -5,7 +5,7 @@ pub fn codemode_tool_json() -> str {
 }
 
 pub fn subagent_tool_json() -> str {
-    r#"{"type":"function","function":{"name":"subagent","description":"Delegate a self-contained task to a child agent with its own fresh context and the same codemode tool. Synchronous: returns the child's final report. Give exact paths, symbols and the output you need; the child cannot see your conversation.","parameters":{"type":"object","properties":{"prompt":{"type":"string","description":"Self-contained task for the child agent."},"max_turns":{"type":"integer","description":"Turn limit for the child (default 20)."}},"required":["prompt"]}}}"#
+    r#"{"type":"function","function":{"name":"subagent","description":"Delegate a self-contained task to a child agent with its own fresh context and the same codemode tool. Synchronous: returns the child's final report. Give exact paths, symbols and the output you need; the child cannot see your conversation.","parameters":{"type":"object","properties":{"prompt":{"type":"string","description":"Self-contained task for the child agent."},"max_turns":{"type":"integer","description":"Turn limit for the child (default 20)."},"model":{"type":"string","description":"Optional model id override for the child (e.g. a cheaper or stronger model for this subtask); defaults to the parent model."}},"required":["prompt"]}}}"#
 }
 
 /// Tools exposed at a given depth: depth 0 gets codemode + subagent, deeper children only codemode.
@@ -15,7 +15,7 @@ pub fn tools_json_for(depth: u64) -> str {
 }
 
 pub fn subagent_guidance() -> str {
-    "## Delegating to subagents\n\nYou can call the subagent tool with a self-contained prompt to delegate a task to a child agent that has its own fresh context and the same codemode tool. It runs synchronously and returns the child's final report. Use it for independent exploration, implementation or review that would otherwise bloat your context; include exact paths, symbols and what output you need. Keep delegation small and infrequent: most tasks you should do yourself."
+    "## Delegating to subagents\n\nYou can call the subagent tool with a self-contained prompt to delegate a task to a child agent that has its own fresh context and the same codemode tool. It runs synchronously and returns the child's final report. Use it for independent exploration, implementation or review that would otherwise bloat your context; include exact paths, symbols and what output you need. Keep delegation small and infrequent: most tasks you should do yourself. Optionally pass model to run a subtask on a different model when that fits it better."
 }
 
 pub fn system_prompt(budget_sec: u64) -> str {
@@ -215,9 +215,17 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
     let mode = if depth == 0u64 { "agent" } else { "subagent" }
     let tr = trace_open(log_dir.clone(), mode)
     let budget_sec = env_budget_sec()
-    let sys_text = if depth == 0u64 { system_prompt(budget_sec) } else { subagent_system_prompt() }
-    let tools_json = tools_json_for(depth)
     let cwd = std.sys.Fs.resolve(".") ?? ""
+    let sys_text = if depth == 0u64 {
+        let base = system_prompt(budget_sec)
+        let sk = skills_metadata(cwd.clone())
+        if sk.len() > 0u64 {
+            std.text.push(mut base, "\n\n")
+            std.text.push(mut base, sk.clone())
+        }
+        base
+    } else { subagent_system_prompt() }
+    let tools_json = tools_json_for(depth)
     let argv = std.text.join(std.os.args(), " ")
     trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.1\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
     let msgs: Vec<str> = []
@@ -389,12 +397,14 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
             } else if tc.name == "subagent" {
                 let sprompt = arg_str(tc.arguments.clone(), "prompt") ?? ""
                 let smax = arg_u64(tc.arguments.clone(), "max_turns") ?? 20u64
+                let smodel = arg_str(tc.arguments.clone(), "model") ?? ""
                 if sprompt.len() == 0u64 {
                     "{\"ok\":false,\"error\":\"subagent: missing prompt\"}"
                 } else {
                     trace_emit(mut tr, "subagent_start", "\"turn\":${std.text.show(turn)},\"prompt\":${json_escape(clip_middle(sprompt.clone(), 2000u64))}")
                     let t_sub = std.perf.now_ns()
-                    let sub_cfg = LlmConfig { base_url: cfg.base_url.clone(), api_key: cfg.api_key.clone(), model: cfg.model.clone(), max_tokens: cfg.max_tokens }
+                    let child_model = if smodel.len() > 0u64 { smodel.clone() } else { cfg.model.clone() }
+                    let sub_cfg = LlmConfig { base_url: cfg.base_url.clone(), api_key: cfg.api_key.clone(), model: child_model, max_tokens: cfg.max_tokens }
                     let sub_out = run_agent_ex_sink(sub_cfg, sprompt.clone(), smax, depth + 1u64, "", on_event)?
                     let sub_ms = (std.perf.now_ns() - t_sub) / 1000000u64
                     trace_emit(mut tr, "subagent_end", "\"turn\":${std.text.show(turn)},\"duration_ms\":${std.text.show(sub_ms)},\"chars\":${std.text.show(sub_out.len())}")
