@@ -56,3 +56,42 @@ model \`magpie/openkodo/deepseek-v4.1-flash-1214\` (gateway \`openkodo/deepseek-
 
 - Linux binary: \`build/sweetest-linux-amd64\` (3.45MB), built in Debian 12 bookworm container with clang-16 and Blood 0.0.26 (glibc 2.36 matches the task images). A persistent builder container \`sweetest-builder\` holds clang-16 + \`/opt/blood\`.
 - Harbor adapter: \`eval/harbor/sweetest_agent.py\`.
+
+## n=5 (sweetest v2, after web_fetch / streaming / sessions / CLI / syntax-repair / tool fixes)
+
+Jobs: `jobs-sweetest/sweetest-bun-v2`, `jobs-sweetest/sweetest-cargo-v2`. Same task, model, timeout (1200s), -k 5 -n 5, Linux binary rebuilt 2026-12-30 (3.55MB).
+
+### bun-sourcemap-leak — job `jobs-sweetest/sweetest-bun-v2`
+
+| trial | reward | failed | turns | elapsed_ms | prompt_tokens | completion_tokens |
+|---|---|---|---|---|---|---|
+| LqHMtNg | 0 | 9 | 12 | 393964 | 189061 | 24604 |
+| SLSxQfR | 0 | 2 | 14 | 427189 | 262037 | 24470 |
+| endcS9Z | 0 | 2 | 10 | 347607 | 134477 | 18143 |
+| ph2Yvn9 | 0 | 2 | 11 | 245305 | 170417 | 15911 |
+| tFn6Mbe | 0 | 2 | 18 | 417736 | 432804 | 25476 |
+
+- pass 0/5; failed mean **3.4** ([9,2,2,2,2]); turns mean 13.0; elapsed mean 366s; prompt mean 237,759; completion mean 21,721.
+
+### cargo-flight-dispatch — job `jobs-sweetest/sweetest-cargo-v2`
+
+| trial | reward | failed | turns | elapsed_ms | prompt_tokens | completion_tokens |
+|---|---|---|---|---|---|---|
+| 8VAPL7h | 0 | 7 | 17 | 498906 | 515633 | 46228 |
+| 8xXprsC | 0 | 8 | 13 | 429336 | 427749 | 42595 |
+| Jy82Rxc | 0 | 8 | 19 | 495743 | 530212 | 38611 |
+| SqUZovy | 0 | 8 | 25 | 706716 | 1067838 | 69364 |
+| jgfyVAn | 0 | 8 | 13 | 418909 | 320923 | 30609 |
+
+- pass 0/5; failed mean **7.8** ([7,8,8,8,8]); turns mean 17.4; elapsed mean 510s; prompt mean 572,471; completion mean 45,481.
+- 0 stream_retry; 7 compact events (SqUZovy, turns 20-25); no subagent calls.
+
+### v1 (previous sweetest) vs v2
+
+| task | v1 pass / failed mean | v2 pass / failed mean |
+|---|---|---|
+| bun-sourcemap-leak | 0/5, 3.8 | 0/5, 3.4 |
+| cargo-flight-dispatch | 0/5, 10.0 | 0/5, 7.8 |
+
+Both still pass 0/5 on these two tasks; failed counts fell slightly (bun 3.8->3.4, cargo 10.0->7.8).
+Sweet 0.0.94 baseline for reference: bun 2.4, cargo 7.4.
