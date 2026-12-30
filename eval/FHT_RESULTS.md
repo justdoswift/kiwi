@@ -304,3 +304,28 @@ Job \`jobs-sweetest/sweetest-flips-v003-n3\`; \`-k 3 -n 3\`, same model/gateway,
 - chess-best-move: **3/3 pass** (0.0.1 top-10 0/1, 0.0.3 top-10 1/1 -> pass looks repeatable with 0.0.3).
 - Model speed this job: ttft median 8.3s (x1.30 vs 6.4s ref), gen 202.3 tok/s (x0.88 faster than 177.5 ref).
 - Raw total 3310s (mean 552s); normalized 3210s (mean 535s) = turns*6.4 + ct/177.5 + tool.
+
+## 0.0.4 top-10 rerun (2026-12-30) — image input + max_tokens 32768
+
+Job `jobs-sweetest/sweetest-top10-v004`; same 10 tasks, model/gateway (`magpie/openkodo/deepseek-v4.1-flash-1214`), `timeout_sec=1200`, `-k 1 -n 4`.
+0.0.4 changes: `tools.read` on image files now attaches an `image_url` content block to the tool result (base64 data URL) so the model sees the image directly; default `max_tokens` 8192 -> 32768; `SWEETEST_REASONING_EFFORT` env knob added (unset by default).
+
+| task | 0.0.3 reward | 0.0.4 reward | 0.0.3 turns | 0.0.4 turns | 0.0.3 norm | 0.0.4 norm | 0.0.3 tool | 0.0.4 tool |
+|---|---|---|---|---|---|---|---|---|
+| adaptive-rejection-sampler | 1.0 | 1.0 | 12 | 8 | 413 | 439 | 32 | 6 |
+| batched-eval-parity | 0.0 | 0.0 | 15 | 26 | 698 | 639 | 20 | 18 |
+| bun-sourcemap-leak | 0.0 | 0.0 | 19 | 15 | 265 | 302 | 20 | 16 |
+| caffe-cifar-10 | 1.0 | 1.0 | 33 | 26 | 855 | 640 | 489 | 389 |
+| cancel-async-tasks | 1.0 | 1.0 | 10 | 8 | 161 | 146 | 4 | 32 |
+| cargo-flight-dispatch | 0.0 | 0.0 | 15 | 13 | 316 | 342 | 3 | 2 |
+| chess-best-move | 1.0 | 1.0 | 32 | 10 | 566 | 121 | 176 | 1 |
+| circuit-fibsqrt | 1.0 | 1.0 | 8 | 14 | 306 | 396 | 47 | 38 |
+| code-from-image | 1.0 | 1.0 | 36 | 8 | 611 | 67 | 195 | 1 |
+| constraints-scheduling | 1.0 | 1.0 | 3 | 3 | 32 | 33 | 0 | 0 |
+
+Totals: 0.0.3 passed 7/10, turns 183, ct 366466, tool 988s, norm 4223s.
+Totals: 0.0.4 passed 7/10, turns 131, ct 316565, tool 504s, norm 3126s (-26%).
+Raw 0.0.4 = 4120s (mean 412s) vs 0.0.3 4462s; this run's model was slower (ttft median 9.4s x1.47, gen 134.5 tok/s x1.32), so raw understates the gain.
+Image tasks: code-from-image 36 turns/597s -> 8 turns/81s; chess-best-move 32 turns/582s -> 10 turns/145s (no OCR/stockfish detour).
+Gateway log for the run: 131 requests, 1 failed try `502 room` (32768 cap still hit by one 51k-reasoning request; adaptive, 261s wasted before the gateway retry) — raising max_tokens to 65536 would cover that case.
+Quality unchanged 7/10; batched-eval-parity still 0/1 (n=3 recheck was 2/3), bun/cargo still 0/1 with the same failing tests.
