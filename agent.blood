@@ -227,7 +227,7 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
     } else { subagent_system_prompt() }
     let tools_json = tools_json_for(depth)
     let argv = std.text.join(std.os.args(), " ")
-    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.1\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
+    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.2\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
     let msgs: Vec<str> = []
     let resumed_n = 0u64
     if session_path.len() > 0u64 {
@@ -367,6 +367,7 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
             msgs.push("{\"role\":\"assistant\",\"content\":${acf}}")
             if session_path.len() > 0u64 { let _ = session_save(session_path.clone(), msgs.clone()) }
             final = r.content.clone()
+            let _ = on_event("turn.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)},\"duration_ms\":${std.text.show(r.duration_ms)},\"ttft_ms\":${std.text.show(r.ttft_ms)}")
             break
         }
         let calls = ""
