@@ -70,8 +70,9 @@ export SWEETEST_TIME_BUDGET_SEC=1200
 | `SWEETEST_LOG_DIR` | where the trace JSONL and `summary.jsonl` are written (`SWEETEST_LOG=0` disables) |
 | `SWEETEST_TIME_BUDGET_SEC` | time budget; adds the time-budget prompt and 50/75/90% reminders |
 | `SWEETEST_OUTPUT_DIR` | where full bash outputs are saved when truncated (default `/tmp/sweetest-output`) |
-| `SWEETEST_COMPACT_AT_TOKENS` | compact old tool results when the last prompt exceeded this (default 60000) |
-| `SWEETEST_COMPACT_TOOL_CHARS` | max chars kept per old tool result when compacting (default 4000) |
+| `SWEETEST_COMPACT_AT_TOKENS` | compact old tool results when the last prompt exceeded this (default 200000) |
+| `SWEETEST_COMPACT_TOOL_CHARS` | max chars kept per old tool result when compacting (default 8000) |
+| `SWEETEST_PROGRESS_REMINDER` | `1` (default) / `0` — disable the ephemeral progress reminder system message |
 | `SWEETEST_RETRY_BASE_MS` | retry backoff base in ms (default 1000; retries transport/429/5xx/empty-stream up to 5 times) |
 | `SWEETEST_SESSION_DIR` | where agent sessions are saved (default `~/.local/share/sweetest/sessions`) |
 | `SWEETEST_STREAM` | `auto` (default: stderr is a TTY) / `1` / `0` — stream content deltas to stderr |

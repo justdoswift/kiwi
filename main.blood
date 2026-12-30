@@ -70,11 +70,11 @@ pub fn eval_js(h: QjsHandle, code: str, timeout_ms: u32) -> str needs { Qjs } fa
 }
 
 pub fn version_text() -> str {
-    "sweetest 0.0.1"
+    "sweetest 0.0.3"
 }
 
 pub fn help_text() -> str {
-    let s = "sweetest 0.0.1 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
+    let s = "sweetest 0.0.3 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
     std.text.push(mut s, "Usage:\n")
     std.text.push(mut s, "  sweetest agent [--session <id>] [--resume <id>] [--max-turns N] <prompt> [max_turns]\n")
     std.text.push(mut s, "  sweetest chat <prompt>\n")
@@ -98,7 +98,8 @@ pub fn help_text() -> str {
     std.text.push(mut s, "  SWEETEST_SESSION_DIR      Session directory (default ~/.local/share/sweetest/sessions)\n")
     std.text.push(mut s, "  SWEETEST_TIME_BUDGET_SEC  Time budget; adds the budget prompt and 50/75/90% reminders\n")
     std.text.push(mut s, "  SWEETEST_STREAM           auto (default: stderr is a TTY) | 1 | 0 - stream content deltas to stderr\n")
-    std.text.push(mut s, "  SWEETEST_COMPACT_AT_TOKENS / SWEETEST_COMPACT_TOOL_CHARS   Context compaction thresholds (60000 / 4000)\n")
+    std.text.push(mut s, "  SWEETEST_COMPACT_AT_TOKENS / SWEETEST_COMPACT_TOOL_CHARS   Context compaction thresholds (200000 / 8000)\n")
+    std.text.push(mut s, "  SWEETEST_PROGRESS_REMINDER  1 (default) | 0 - disable the ephemeral progress reminder message\n")
     std.text.push(mut s, "  SWEETEST_RETRY_BASE_MS    Retry backoff base in ms (1000; up to 5 attempts on transport/429/5xx/empty stream)\n")
     std.text.push(mut s, "  SWEETEST_OUTPUT_DIR       Where truncated bash output is saved (default /tmp/sweetest-output)\n")
     std.text.push(mut s, "  SWEETEST_BLOOD_SEARCH     Path to the blood-search binary for web_fetch (default: ~/.local/bin/blood-search or PATH)\n")
