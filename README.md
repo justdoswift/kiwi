@@ -19,7 +19,7 @@ on Linux), no external runtime, no Node/Bun.
 | file | role |
 |---|---|
 | `main.blood` | CLI entry: `sweetest` (QuickJS demo), `sweetest chat <prompt>`, `sweetest agent <prompt> [max_turns]`; the `@export("blood_tool_call")` bridge |
-| `agent.blood` | agent loop: messages, tool calls, retries, compaction, trace events |
+| `agent.blood` | agent loop: messages, tool calls, retries, compaction, subagent recursion, trace events |
 | `llm.blood` | OpenAI-compatible streaming chat client (SSE via `http.Client` + `http.SseParser`) |
 | `tools.blood` | bash / read / write / edit / search / checklist implementations |
 | `prompts.blood` | harness prompt text (from Sweet 0.0.94) |
@@ -76,6 +76,10 @@ export SWEETEST_TIME_BUDGET_SEC=1200
 - `await tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?})` — substring search across files (skips `.git`, `node_modules`, `target`, `build`, hidden files).
 - `await tools.checklist({todos: [{text, status}]})` — renders the task checklist.
 - `store(key, value)` / `load(key)` — small JSON values that survive across `codemode` calls (committed only when the script succeeds; 256 KB per value, 1 MB total).
+
+### subagent (top-level tool, alongside codemode)
+
+`subagent({prompt, max_turns?})` runs a child agent synchronously: fresh context, its own QuickJS runtime, the same codemode tool (children do not get `subagent`, so depth is 1), its own trace file (`...-subagent.jsonl`), and returns the child's final report as the tool result. No parallel fan-out, no role registry — a simple delegation like fx's.
 - `text(...)` — print output back to the model.
 
 ## Trace
