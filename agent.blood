@@ -436,7 +436,7 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
             msgs.push("{\"role\":\"tool\",\"tool_call_id\":${cid},\"content\":${oc}}")
         }
         trace_emit(mut tr, "turn_end", "\"turn\":${std.text.show(turn)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)}")
-        let _ = on_event("turn.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)}")
+        let _ = on_event("turn.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)},\"duration_ms\":${std.text.show(r.duration_ms)},\"ttft_ms\":${std.text.show(r.ttft_ms)}")
         if session_path.len() > 0u64 { let _ = session_save(session_path.clone(), msgs.clone()) }
     }
     let elapsed = trace_elapsed_ms(tr)

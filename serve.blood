@@ -62,6 +62,72 @@ fn session_title(lines: Vec<str>) -> str {
     ""
 }
 
+/// Lists models the gateway exposes (id + context window) as a JSON array.
+fn models_array() -> str needs { http.Client, std.sys.Env } {
+    let base = env_or("SWEETEST_BASE_URL", "http://127.0.0.1:3425/v1")
+    let key = env_or("SWEETEST_API_KEY", "magpie")
+    let body = try {
+        let opts = http.RequestOptions { bearer: .Some(key), timeout: .Some(http.ClientTimeout { connect_ms: 2000u64, headers_ms: 4000u64, total_ms: 6000u64, idle_ms: 4000u64 }), max_response_bytes: .Some(4u64 * 1024u64 * 1024u64) }
+        let resp = http.Client.get("${base}/models", opts)?
+        resp.text()?
+    } catch { _ => "" }
+    let out = ""
+    let n = 0u64
+    if body.len() > 0u64 {
+        let b = std.bytes.of_str(body.clone())
+        let c = std.json.Cursor.new(b)
+        try {
+            if c.opt_field("data")? is .Some(arr) {
+                let it = arr
+                while it.next_elem()? is .Some(el) {
+                    let id = try { el.str_or("id", "")? } catch { _ => "" }
+                    if id.len() > 0u64 && n < 24u64 {
+                        let cw = try { el.u64_or("context_window", 0u64)? } catch { _ => 0u64 }
+                        if cw == 0u64 { cw = try { el.u64_or("context_length", 0u64)? } catch { _ => 0u64 } }
+                        if n > 0u64 { std.text.push(mut out, ",") }
+                        n += 1u64
+                        std.text.push(mut out, "{\"id\":${json_escape(id)},\"context\":${std.text.show(cw)}}")
+                    }
+                }
+            }
+        } catch { _ => () }
+    }
+    if n == 0u64 {
+        let cur = env_or("SWEETEST_MODEL", "openkodo/deepseek-v4.1-flash-1214")
+        return "[{\"id\":${json_escape(cur)},\"context\":0}]"
+    }
+    "[${out}]"
+}
+
+/// Finds the git repo name by walking up from `cwd` looking for .git.
+fn repo_name_of(cwd: str) -> str needs { std.sys.Fs } {
+    let dir = cwd.clone()
+    let guard = 0u64
+    while dir.len() > 1u64 && guard < 40u64 {
+        guard += 1u64
+        let hit = try { std.sys.Fs.exists("${dir}/.git")? } catch { _ => false }
+        if hit {
+            let slash = 0u64
+            let i = 0u64
+            while i < dir.len() {
+                if dir.byte(i) == 47u8 { slash = i }
+                i += 1u64
+            }
+            return dir[slash + 1u64..dir.len()].clone()
+        }
+        // parent
+        let cut = 0u64
+        let j = 0u64
+        while j < dir.len() {
+            if dir.byte(j) == 47u8 { cut = j }
+            j += 1u64
+        }
+        if cut == 0u64 { return "" }
+        dir = dir[0u64..cut].clone()
+    }
+    ""
+}
+
 /// Handles one request line and returns one response line (without newline).
 fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let bytes = std.bytes.of_str(line.clone())
@@ -91,6 +157,15 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
         }
         return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":[${arr}]}"
     }
+    if method == "workspace" {
+        let cwd = std.sys.Fs.resolve(".") ?? ""
+        let repo = repo_name_of(cwd.clone())
+        return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"cwd\":${json_escape(cwd)},\"repo\":${json_escape(repo)}}}"
+    }
+    if method == "models" {
+        let cur = env_or("SWEETEST_MODEL", "openkodo/deepseek-v4.1-flash-1214")
+        return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"current\":${json_escape(cur)},\"models\":${models_array()}}}"
+    }
     if method == "session.new" {
         let sid = session_new_id()
         return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":${json_escape(sid)}}"
@@ -109,13 +184,14 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
         let prompt = try { c.opt_str("prompt")? ?? "" } catch { _ => "" }
         if prompt.len() == 0u64 { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"empty prompt\"}" }
         let max_turns = try { c.opt_u64("max_turns")? ?? 12u64 } catch { _ => 12u64 }
+        let req_model = try { c.opt_str("model")? ?? "" } catch { _ => "" }
         let dir = session_dir()
         serve_ensure_dir(dir.clone())
         let path = session_path(dir.clone(), sid.clone())
         let cfg = LlmConfig {
             base_url: env_or("SWEETEST_BASE_URL", "http://127.0.0.1:3425/v1"),
             api_key: env_or("SWEETEST_API_KEY", "magpie"),
-            model: env_or("SWEETEST_MODEL", "openkodo/deepseek-v4.1-flash-1214"),
+            model: if req_model.len() > 0u64 { req_model.clone() } else { env_or("SWEETEST_MODEL", "openkodo/deepseek-v4.1-flash-1214") },
             max_tokens: 8192u64,
         }
         let out = try { run_agent_ex_sink(cfg, prompt, max_turns, 0u64, path.clone(), |kind: str, data: str| -> bool { serve_emit(kind, data); true })? } catch { _ => "error: agent failed" }
