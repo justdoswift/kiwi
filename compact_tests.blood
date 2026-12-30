@@ -1,0 +1,22 @@
+namespace sweetest
+
+test "compact_tool_messages shrinks old tool results and keeps pairing" {
+    let msgs: Vec<str> = []
+    msgs.push("{\"role\":\"system\",\"content\":\"s\"}")
+    msgs.push("{\"role\":\"user\",\"content\":\"u\"}")
+    let big = ""
+    for i in 0..3000u64 { std.text.push(mut big, "line-${std.text.show(i)}\n") }
+    let bigj = json_escape(big.clone())
+    msgs.push("{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":\"{}\"}}]}")
+    msgs.push("{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":${bigj}}")
+    msgs.push("{\"role\":\"assistant\",\"content\":\"mid\"}")
+    msgs.push("{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":${bigj}}")
+    let before = msgs[3].len()
+    let n = compact_tool_messages(mut msgs, 2u64, 500u64)
+    assert n == 1u64
+    assert msgs[3].len() < before
+    assert msgs[3].contains("chars omitted")
+    assert msgs[3].contains("tool_call_id")
+    assert msgs[5].len() >= before
+    assert msgs.len() == 6u64
+}

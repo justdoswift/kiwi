@@ -118,6 +118,37 @@ priv fn time_reminder_text(elapsed_s: u64, budget_s: u64, pct: u64) -> str {
     "Time check: about ${used}s of your ${total}s budget has elapsed (${p}%). Start converging: keep only steps that directly produce or verify the required answer or output."
 }
 
+
+/// Shrinks old tool results (keeps the last keep_last messages intact) so the
+/// context does not grow without bound. Tool call / tool result pairing stays valid.
+pub fn compact_tool_messages(mut msgs: Vec<str>, keep_last: u64, max_chars: u64) -> u64 {
+    let n = msgs.len()
+    if n <= 2u64 { return 0u64 }
+    let cut = if n > keep_last + 2u64 { n - keep_last } else { 2u64 }
+    let changed = 0u64
+    let i = 2u64
+    while i < cut {
+        let m = msgs[i].clone()
+        let bytes = std.bytes.of_str(m)
+        let c = std.json.Cursor.new(bytes)
+        let res: u64 = try {
+            let role = c.opt_str("role")? ?? ""
+            if role == "tool" {
+                let content = c.opt_str("content")? ?? ""
+                if content.len() > max_chars {
+                    let id = c.opt_str("tool_call_id")? ?? ""
+                    let clipped = clip_middle(content, max_chars)
+                    msgs[i] = "{\"role\":\"tool\",\"tool_call_id\":${json_escape(id)},\"content\":${json_escape(clipped)}}"
+                    1u64
+                } else { 0u64 }
+            } else { 0u64 }
+        } catch { std.json.Bad { .. } => 0u64 }
+        changed += res
+        i += 1u64
+    }
+    changed
+}
+
 pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
     let log_dir = trace_dir()
     let tr = trace_open(log_dir.clone(), "agent")
@@ -151,8 +182,20 @@ pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs 
     let sent50 = false
     let sent75 = false
     let sent90 = false
+    let compact_at = std.num.parse_u64(env_or("SWEETEST_COMPACT_AT_TOKENS", "60000")) ?? 60000u64
+    let compact_tool_chars = std.num.parse_u64(env_or("SWEETEST_COMPACT_TOOL_CHARS", "4000")) ?? 4000u64
+    let last_prompt_tokens = 0u64
     while turn < max_turns {
         turn += 1u64
+        if compact_at > 0u64 && last_prompt_tokens >= compact_at {
+            let before = std.text.join(msgs, ",").len()
+            let n = compact_tool_messages(mut msgs, 8u64, compact_tool_chars)
+            if n > 0u64 {
+                let after = std.text.join(msgs, ",").len()
+                trace_emit(mut tr, "compact", "\"turn\":${std.text.show(turn)},\"compacted\":${std.text.show(n)},\"chars_before\":${std.text.show(before)},\"chars_after\":${std.text.show(after)},\"prompt_tokens\":${std.text.show(last_prompt_tokens)}")
+            }
+            last_prompt_tokens = 0u64
+        }
         if turn > 1u64 {
             let now_ns = std.perf.now_ns()
             if !last_assistant_had_text && (last_reminder_ns == 0u64 || now_ns - last_reminder_ns >= 20u64 * 1000000000u64) {
@@ -209,6 +252,7 @@ pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs 
             got_reply = true
         }
         total_request_ms += r.duration_ms
+        last_prompt_tokens = r.prompt_tokens
         total_prompt += r.prompt_tokens
         total_completion += r.completion_tokens
         trace_emit(mut tr, "request", "\"turn\":${std.text.show(turn)},\"duration_ms\":${std.text.show(r.duration_ms)},\"ttft_ms\":${std.text.show(r.ttft_ms)},\"status\":${std.text.show(r.status)},\"finish_reason\":${json_escape(r.finish_reason.clone())},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)},\"content_chars\":${std.text.show(r.content.len())},\"reasoning_chars\":${std.text.show(r.reasoning.len())},\"tool_calls\":${std.text.show(r.tool_calls.len())},\"error\":${json_escape(r.error.clone())}")
