@@ -637,6 +637,48 @@ pub fn tool_checklist(args: str) -> str {
     res
 }
 
+priv fn blood_search_bin() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("SWEETEST_BLOOD_SEARCH") is .Some(v) { if v.len() > 0u64 { return v.clone() } }
+    if std.sys.Env.var("HOME") is .Some(h) {
+        let p = "${h}/.local/bin/blood-search"
+        if (try { std.sys.Fs.stat(p.clone())?.len > 0u64 } catch { _ => false }) { return p }
+    }
+    "blood-search".clone()
+}
+
+/// Fetch a URL as clean Markdown through blood-search (https://github.com/lkukec22/blood-search).
+pub fn tool_web_fetch(args: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let url = arg_str(args, "url") ?? ""
+    if url.len() == 0u64 { return err_json("web_fetch: missing url") }
+    if !(url.starts_with("http://") || url.starts_with("https://")) { return err_json("web_fetch: url must be an absolute http(s) URL") }
+    let max_chars = arg_u64(args, "max_chars") ?? 12000u64
+    let find = arg_str(args, "find") ?? ""
+    let bin = blood_search_bin()
+    let c = std.sys.command(bin.clone())
+    std.sys.arg(mut c, "fetch")
+    std.sys.arg(mut c, url.clone())
+    std.sys.arg(mut c, "--max-chars=${std.text.show(max_chars)}")
+    if find.len() > 0u64 { std.sys.arg(mut c, "--find=${find}") }
+    std.sys.timeout(mut c, 45000000000u64)
+    let fallback = std.sys.Output { status: std.sys.Exit.Code { code: 127u8 }, stdout: "", stderr: "spawn failed", timed_out: false, elapsed_ms: 0 }
+    let o = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { kind, .. } => std.sys.Output { status: std.sys.Exit.Code { code: 127u8 }, stdout: "", stderr: "${kind.message()}", timed_out: kind is .TimedOut, elapsed_ms: 0 } }
+    if o.timed_out { return err_json("web_fetch: timed out after 45s") }
+    let code = match o.status {
+        std.sys.Exit.Code { code } => code.to_u64(),
+        std.sys.Exit.Signal { number } => 128u64 + number.to_u64(),
+        _ => 255u64,
+    }
+    if code != 0u64 {
+        let msg = if std.text.trim(o.stderr.clone()).len() > 0u64 { o.stderr.clone() } else { o.stdout.clone() }
+        if code == 127u64 { return err_json("web_fetch: blood-search not found (install from https://github.com/lkukec22/blood-search or set SWEETEST_BLOOD_SEARCH): ${clip_middle(msg, 300u64)}") }
+        return err_json("web_fetch failed (exit ${std.text.show(code)}): ${clip_middle(msg, 500u64)}")
+    }
+    let text = o.stdout.clone()
+    let trimmed = std.text.trim(text.clone())
+    if trimmed.len() == 0u64 { return err_json("web_fetch: empty response for ${url}") }
+    "{\"output\":${json_escape(trimmed.clone())},\"chars\":${std.text.show(trimmed.len())},\"url\":${json_escape(url.clone())}}"
+}
+
 pub fn tool_dispatch(name: str, args: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     if name == "bash" { return tool_bash(args) }
     if name == "read" { return tool_read(args) }
@@ -644,5 +686,6 @@ pub fn tool_dispatch(name: str, args: str) -> str needs { std.sys.Fs, std.sys.Pr
     if name == "edit" { return tool_edit(args) }
     if name == "search" { return tool_search(args) }
     if name == "checklist" { return tool_checklist(args) }
+    if name == "web_fetch" { return tool_web_fetch(args) }
     err_json("unknown tool: ${name}")
 }

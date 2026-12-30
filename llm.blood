@@ -112,7 +112,12 @@ pub fn chat_stream(cfg: LlmConfig, body: str, on_delta: |str| -> bool) -> LlmRep
                 if ev is .Some(e) {
                     if e.data == "[DONE]" { more = false } else {
                         if !got_first { got_first = true; first_ms = (std.perf.now_ns() - t0) / 1000000u64 }
+                        let before_len = acc.content.len()
                         try { apply_chunk(mut acc, e.data)? } catch { std.json.Bad { .. } => { } }
+                        if acc.content.len() > before_len {
+                            let delta = acc.content[before_len..acc.content.len()].clone()
+                            if !on_delta(delta) { more = false }
+                        }
                     }
                 } else {
                     more = false

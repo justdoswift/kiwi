@@ -1,0 +1,106 @@
+namespace sweetest
+
+priv fn cli_sse_line(data: str) -> str {
+    let s = "data: "
+    std.text.push(mut s, data)
+    std.text.push(mut s, "\n\n")
+    s
+}
+
+test "version and help text" {
+    assert version_text() == "sweetest 0.1.0"
+    let h = help_text()
+    assert h.contains("Usage:")
+    assert h.contains("--session")
+    assert h.contains("--resume")
+    assert h.contains("SWEETEST_MODEL")
+}
+
+test "web_fetch passes url and flags to blood-search" {
+    provide { std.sys.Host } {
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("SWEETEST_BLOOD_SEARCH", "/bin/echo".clone())
+            let r = tool_web_fetch("{\"url\":\"https://example.com\",\"max_chars\":800}")
+            assert r.contains("\"output\"")
+            assert r.contains("fetch https://example.com --max-chars=800")
+        }
+    }
+}
+
+test "web_fetch rejects bad url and missing url" {
+    provide { std.sys.Host } {
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("SWEETEST_BLOOD_SEARCH", "/bin/echo".clone())
+            assert tool_web_fetch("{}").contains("missing url")
+            assert tool_web_fetch("{\"url\":\"ftp://x\"}").contains("http(s)")
+            std.sys.Env.TestControl.set("SWEETEST_BLOOD_SEARCH", "/nonexistent/blood-search".clone())
+            let bad = tool_web_fetch("{\"url\":\"https://example.com\"}")
+            assert bad.contains("\"is_error\":true")
+        }
+    }
+}
+
+test "chat_stream invokes on_delta per content delta" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty().with_chunk_size(16u64)) } {
+        let body = ""
+        std.text.push(mut body, cli_sse_line(r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"hel"}}]}"#))
+        std.text.push(mut body, cli_sse_line(r#"{"choices":[{"index":0,"delta":{"content":"lo"}}]}"#))
+        std.text.push(mut body, cli_sse_line(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#))
+        std.text.push(mut body, "data: [DONE]\n\n")
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body)
+        let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+        let deltas: Vec<str> = []
+        let r = chat_stream(cfg, "{}", |d: str| -> bool { deltas.push(d.clone()); true })?
+        assert r.content == "hello"
+        assert deltas.len() == 2u64
+        assert deltas[0] == "hel"
+        assert deltas[1] == "lo"
+    }
+}
+
+test "session save and load roundtrip" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("sweetest")?
+        defer std.test.TempDir.close_quiet(move t)
+        let p = std.test.TempDir.join(t, "s.jsonl")?
+        let msgs: Vec<str> = ["{\"role\":\"user\",\"content\":\"hi\"}", "{\"role\":\"assistant\",\"content\":\"yo\"}"]
+        assert session_save(p.clone(), msgs)
+        let back = session_load(p.clone())
+        assert back.len() == 2u64
+        assert back[0].contains("\"hi\"")
+        assert back[1].contains("\"yo\"")
+    }
+}
+
+test "agent persists a session and resumes it" {
+    provide { std.sys.Host, Qjs } {
+        let t = std.test.TempDir.with_prefix("sweetest")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        let spath = std.test.TempDir.join(t, "sess.jsonl")?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("SWEETEST_LOG_DIR", dir.clone())
+            std.sys.Env.TestControl.set("SWEETEST_STREAM", "0".clone())
+            provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+                let body = ""
+                std.text.push(mut body, cli_sse_line(r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"first answer"}}]}"#))
+                std.text.push(mut body, cli_sse_line(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":3}}"#))
+                std.text.push(mut body, "data: [DONE]\n\n")
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body)
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let out1 = run_agent_ex(cfg, "hello", 3u64, 0u64, spath.clone())?
+                assert out1 == "first answer"
+                let saved = session_load(spath.clone())
+                assert saved.len() == 3u64
+                assert saved[1].contains("\"hello\"")
+                assert saved[2].contains("first answer")
+                let cfg2 = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let out2 = run_agent_ex(cfg2, "again", 3u64, 0u64, spath.clone())?
+                assert out2 == "first answer"
+                let saved2 = session_load(spath.clone())
+                assert saved2.len() == 5u64
+                assert saved2[3].contains("\"again\"")
+            }
+        }
+    }
+}

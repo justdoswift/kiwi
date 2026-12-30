@@ -53,9 +53,16 @@ export SWEETEST_MODEL=openkodo/deepseek-v4.1-flash-1214
 export SWEETEST_LOG_DIR=/tmp/sweetest-logs
 export SWEETEST_TIME_BUDGET_SEC=1200
 
+/tmp/sweetest --version
+/tmp/sweetest --help
 /tmp/sweetest agent "Fix the failing test in /app" 40
+/tmp/sweetest agent --session work --max-turns 20 "First task..."
+/tmp/sweetest agent --resume work "Follow-up question"
+/tmp/sweetest sessions
 /tmp/sweetest chat "Say hi in 3 words."
 ```
+
+`agent` flags: `--session <id>` saves the run under a named session (continues it if it already exists), `--resume <id>` continues an existing session (errors if missing), `--max-turns N` overrides the turn limit (a trailing numeric argument also works). Every agent run also auto-saves a session under a generated id and prints `session: <id>` on stderr at the end. The session file is JSONL (one message JSON object per line) at `$SWEETEST_SESSION_DIR` (default `~/.local/share/sweetest/sessions`). Content deltas stream to stderr live when stderr is a TTY (or `SWEETEST_STREAM=1`); stdout carries only the final answer. `sessions` lists saved sessions with message counts.
 
 | env | meaning |
 |---|---|
@@ -66,6 +73,9 @@ export SWEETEST_TIME_BUDGET_SEC=1200
 | `SWEETEST_COMPACT_AT_TOKENS` | compact old tool results when the last prompt exceeded this (default 60000) |
 | `SWEETEST_COMPACT_TOOL_CHARS` | max chars kept per old tool result when compacting (default 4000) |
 | `SWEETEST_RETRY_BASE_MS` | retry backoff base in ms (default 1000; retries transport/429/5xx/empty-stream up to 5 times) |
+| `SWEETEST_SESSION_DIR` | where agent sessions are saved (default `~/.local/share/sweetest/sessions`) |
+| `SWEETEST_STREAM` | `auto` (default: stderr is a TTY) / `1` / `0` — stream content deltas to stderr |
+| `SWEETEST_BLOOD_SEARCH` | path to the `blood-search` binary used by `web_fetch` (default `~/.local/bin/blood-search`, else `blood-search` on PATH) |
 
 ## Tools (inside `codemode`)
 
@@ -75,6 +85,7 @@ export SWEETEST_TIME_BUDGET_SEC=1200
 - `await tools.edit({path, old, new})` or `{path, edits: [{old, new}, ...]}` — exact replacement, each `old` must match exactly once; failures include a similarity-based hint with candidate lines.
 - `await tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?})` — substring search across files (skips `.git`, `node_modules`, `target`, `build`, hidden files).
 - `await tools.checklist({todos: [{text, status}]})` — renders the task checklist.
+- `await tools.web_fetch({url, max_chars?, find?})` — fetch one `http(s)` URL as clean Markdown via [blood-search](https://github.com/lkukec22/blood-search) (`blood-search fetch <url> --max-chars=N [--find=TERM]`, 45s timeout, default max 12000 chars). Install: download the release binary to `~/.local/bin/blood-search` and `chmod +x` (or point `SWEETEST_BLOOD_SEARCH` at it). Returns `{output, chars, url}`.
 - `store(key, value)` / `load(key)` — small JSON values that survive across `codemode` calls (committed only when the script succeeds; 256 KB per value, 1 MB total).
 
 ### subagent (top-level tool, alongside codemode)

@@ -69,10 +69,67 @@ pub fn eval_js(h: QjsHandle, code: str, timeout_ms: u32) -> str needs { Qjs } fa
     std.text.from_utf8_slice(out.view_of()[0..len])?
 }
 
-pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, http.ClientError, http.InvalidHeader, http.BadReply } {
+pub fn version_text() -> str {
+    "sweetest 0.1.0"
+}
+
+pub fn help_text() -> str {
+    let s = "sweetest 0.1.0 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
+    std.text.push(mut s, "Usage:\n")
+    std.text.push(mut s, "  sweetest agent [--session <id>] [--resume <id>] [--max-turns N] <prompt> [max_turns]\n")
+    std.text.push(mut s, "  sweetest chat <prompt>\n")
+    std.text.push(mut s, "  sweetest sessions\n")
+    std.text.push(mut s, "  sweetest js\n")
+    std.text.push(mut s, "  sweetest --version | --help\n\n")
+    std.text.push(mut s, "Commands:\n")
+    std.text.push(mut s, "  agent     Run the coding agent loop on a prompt; traces go to $$SWEETEST_LOG_DIR (or ~/.local/share/sweetest/logs)\n")
+    std.text.push(mut s, "  chat      One streaming chat completion (smoke test)\n")
+    std.text.push(mut s, "  sessions  List saved agent sessions\n")
+    std.text.push(mut s, "  js        Run a tiny embedded QuickJS demo\n\n")
+    std.text.push(mut s, "Agent flags:\n")
+    std.text.push(mut s, "  --session <id>   Save this run under session <id> (continues it if it exists)\n")
+    std.text.push(mut s, "  --resume <id>    Continue an existing session\n")
+    std.text.push(mut s, "  --max-turns N    Turn limit (default 12; a trailing numeric argument also works)\n\n")
+    std.text.push(mut s, "Environment:\n")
+    std.text.push(mut s, "  SWEETEST_BASE_URL / SWEETEST_API_KEY / SWEETEST_MODEL   OpenAI-compatible endpoint (default http://127.0.0.1:3425/v1, magpie, openkodo/deepseek-v4.1-flash-1214)\n")
+    std.text.push(mut s, "  SWEETEST_LOG_DIR          Trace directory (SWEETEST_LOG=0 disables tracing)\n")
+    std.text.push(mut s, "  SWEETEST_SESSION_DIR      Session directory (default ~/.local/share/sweetest/sessions)\n")
+    std.text.push(mut s, "  SWEETEST_TIME_BUDGET_SEC  Time budget; adds the budget prompt and 50/75/90% reminders\n")
+    std.text.push(mut s, "  SWEETEST_STREAM           auto (default: stderr is a TTY) | 1 | 0 - stream content deltas to stderr\n")
+    std.text.push(mut s, "  SWEETEST_COMPACT_AT_TOKENS / SWEETEST_COMPACT_TOOL_CHARS   Context compaction thresholds (60000 / 4000)\n")
+    std.text.push(mut s, "  SWEETEST_RETRY_BASE_MS    Retry backoff base in ms (1000; up to 5 attempts on transport/429/5xx/empty stream)\n")
+    std.text.push(mut s, "  SWEETEST_OUTPUT_DIR       Where truncated bash output is saved (default /tmp/sweetest-output)\n")
+    std.text.push(mut s, "  SWEETEST_BLOOD_SEARCH     Path to the blood-search binary for web_fetch (default: ~/.local/bin/blood-search or PATH)\n")
+    s
+}
+
+fn ensure_session_dir(dir: str) needs { std.sys.Fs } {
+    if dir.len() == 0u64 { return }
+    let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed, http.ClientError, http.InvalidHeader, http.BadReply } {
     let args = std.os.args()
     let cmd = if args.len() > 0u64 { args[0].clone() } else { "js".clone() }
-    if cmd == "chat" {
+    if cmd == "--version" || cmd == "-V" || cmd == "version" {
+        std.sys.Stdio.write_out("${version_text()}\n")?
+    } else if cmd == "--help" || cmd == "-h" || cmd == "help" {
+        std.sys.Stdio.write_out(help_text())?
+    } else if cmd == "sessions" {
+        let dir = session_dir()
+        let out = ""
+        let names = try { std.sys.Fs.list(dir.clone())? } catch { _ => { let e: Vec<std.sys.DirEntry> = []; e } }
+        for e in names {
+            if e.name.ends_with(".jsonl") {
+                let p = "${dir}/${e.name}"
+                let n = session_load(p.clone()).len()
+                let id = e.name[0u64..e.name.len() - 6u64].clone()
+                std.text.push(mut out, "${id}  (${std.text.show(n)} messages)\n")
+            }
+        }
+        if out.len() == 0u64 { std.text.push(mut out, "no sessions in ${dir}\n") }
+        std.sys.Stdio.write_out(out)?
+    } else if cmd == "chat" {
         let prompt = if args.len() > 1u64 { args[1].clone() } else { "Say hi in 3 words.".clone() }
         provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
             provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
@@ -81,8 +138,50 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.
             }
         }
     } else if cmd == "agent" {
-        let prompt = if args.len() > 1u64 { args[1].clone() } else { "What is 2+2? Use codemode to compute it.".clone() }
-        let max_turns = if args.len() > 2u64 { std.num.parse_u64(args[2]) ?? 12u64 } else { 12u64 }
+        let prompt = ""
+        let max_turns = 12u64
+        let session_id = ""
+        let resume = false
+        let i = 1u64
+        while i < args.len() {
+            let a = args[i].clone()
+            if a == "--help" || a == "-h" {
+                std.sys.Stdio.write_out(help_text())?
+                return
+            } else if a == "--session" || a == "--resume" {
+                i += 1u64
+                if i < args.len() { session_id = args[i].clone() }
+                if a == "--resume" { resume = true }
+            } else if a.starts_with("--session=") {
+                session_id = a[10u64..a.len()].clone()
+            } else if a.starts_with("--resume=") {
+                session_id = a[9u64..a.len()].clone()
+                resume = true
+            } else if a == "--max-turns" {
+                i += 1u64
+                if i < args.len() { max_turns = std.num.parse_u64(args[i].clone()) ?? max_turns }
+            } else if a.starts_with("--max-turns=") {
+                max_turns = std.num.parse_u64(a[12u64..a.len()].clone()) ?? max_turns
+            } else if a.starts_with("--") {
+                std.sys.Stdio.eprintln("unknown flag: ${a}")
+                return
+            } else if prompt.len() == 0u64 {
+                prompt = a.clone()
+            } else {
+                let parsed = std.num.parse_u64(a.clone()) ?? 0u64
+                if parsed > 0u64 { max_turns = parsed }
+            }
+            i += 1u64
+        }
+        if prompt.len() == 0u64 { prompt = "What is 2+2? Use codemode to compute it.".clone() }
+        let sdir = session_dir()
+        ensure_session_dir(sdir.clone())
+        let sid = if session_id.len() > 0u64 { session_id.clone() } else { session_new_id() }
+        let spath = if sdir.len() > 0u64 { session_path(sdir.clone(), sid.clone()) } else { "" }
+        if resume && spath.len() > 0u64 && session_load(spath.clone()).len() == 0u64 {
+            std.sys.Stdio.eprintln("session not found: ${sid}")
+            return
+        }
         let cfg = LlmConfig {
             base_url: env_or("SWEETEST_BASE_URL", "http://127.0.0.1:3425/v1"),
             api_key: env_or("SWEETEST_API_KEY", "magpie"),
@@ -92,8 +191,11 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.
         provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
             provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
                 provide { Qjs } {
-                    let out = run_agent(cfg, prompt, max_turns)?
+                    let out = run_agent_ex(cfg, prompt, max_turns, 0u64, spath.clone())?
                     std.sys.Stdio.write_out("${out}\n")?
+                    if spath.len() > 0u64 {
+                        std.sys.Stdio.eprintln("session: ${sid}  (resume: sweetest agent --resume ${sid} \"<prompt>\")")
+                    }
                 }
             }
         }

@@ -1,0 +1,33 @@
+namespace sweetest
+
+/// Directory for persisted sessions: $SWEETEST_SESSION_DIR, else $HOME/.local/share/sweetest/sessions.
+pub fn session_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("SWEETEST_SESSION_DIR") is .Some(d) { if d.len() > 0u64 { return d.clone() } }
+    if std.sys.Env.var("HOME") is .Some(h) { return "${h}/.local/share/sweetest/sessions" }
+    ""
+}
+
+pub fn session_new_id() -> str needs { std.sys.Clock } {
+    "s-${std.text.show(std.time.wall_ns())}"
+}
+
+pub fn session_path(dir: str, id: str) -> str {
+    "${dir}/${id}.jsonl"
+}
+
+/// Loads one message JSON object per line (blank lines skipped).
+pub fn session_load(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let text = try { std.sys.Fs.read_text(path.clone())? } catch { _ => return out }
+    for line in std.text.lines(text) {
+        let l = std.text.trim(line.clone())
+        if l.len() > 0u64 { out.push(l) }
+    }
+    out
+}
+
+pub fn session_save(path: str, msgs: Vec<str>) -> bool needs { std.sys.Fs } {
+    let body = std.text.join(msgs, "\n")
+    std.text.push(mut body, "\n")
+    try { std.sys.Fs.write(path.clone(), std.bytes.of_str(body))?; true } catch { _ => false }
+}
