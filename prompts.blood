@@ -19,6 +19,8 @@ pub fn finish_check_guidance() -> str {
 - Verify with the requested runner and format, not a proxy. For transformations, test invariants and negative cases: unrelated or benign inputs must stay unchanged (byte-for-byte when preservation is required), and edge or boundary cases must match the specification.
 - Do not rely on a single example when multiple interpretations produce the same result on it; resolve ambiguity from model/training code, schemas, documentation, or multiple representative samples.
 - For transcription or extraction from images or ambiguous text, cross-check ambiguous characters and fields with a second independent view or a programmatic check before finalizing.
+- For every "must not contain / must not leak / must not change" clause, run a concrete check on the final emitted artifacts themselves (grep the output directory for each forbidden string, path, or name) instead of assuming the code path you fixed covers every artifact.
+- When a computed value violates a stated limit, apply the limit to the adjustable quantity the data or task describes (cap it) and re-check the numbers, rather than declaring the case impossible.
 - If a check fails, fix the deliverable and re-check once; do not report success based only on your earlier reasoning."##
 }
 
