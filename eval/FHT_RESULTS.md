@@ -286,3 +286,21 @@ Totals: 0.0.3 passed 7/10, turns 183, raw 4462s, ct 366466, tool 988s, norm 4223
 Model speed: 0.0.1 ttft median 6.8s / gen 177.5 tok/s; 0.0.3 ttft median 8.7s / gen 185.9 tok/s (ttft x1.36 slower run).
 Harness-only normalized (turns*6.4 + ct/177.5, excluding tool): 0.0.1 3375s vs 0.0.3 3236s (-4.1%). Total norm is slightly higher (+3.6%) because tool time rose 703s->988s (longer caffe build/training and model-chosen commands this run).
 Quality: pass count unchanged 7/10; pass set swapped batched-eval-parity 1->0 (model stopped after 15 turns and failed 2 tests; 0.0.1 took 40 turns) and chess-best-move 0->1. Single run, so this is noise-level.
+
+## 0.0.3 n=3 recheck on the two flipped tasks (2026-12-30)
+
+Job \`jobs-sweetest/sweetest-flips-v003-n3\`; \`-k 3 -n 3\`, same model/gateway, \`timeout_sec=1200\`, binary 0.0.3.
+
+| task | trial | reward | failed | turns | raw_s | norm_s |
+|---|---|---|---|---|---|---|
+| batched-eval-parity | X3XvqLR | 1.0 | 0 | 28 | 864 | 809 |
+| batched-eval-parity | hnsKDvu | 1.0 | 0 | 24 | 699 | 652 |
+| batched-eval-parity | q6qVgCG | 0.0 | 2 | 33 | 861 | 827 |
+| chess-best-move | D7hzkJw | 1.0 | 0 | 20 | 304 | 310 |
+| chess-best-move | XcYKrMr | 1.0 | 0 | 30 | 379 | 407 |
+| chess-best-move | grr2enT | 1.0 | 0 | 16 | 204 | 204 |
+
+- batched-eval-parity: **2/3 pass** (the single top-10 failure was noise; 0.0.1 had 1/1 pass, 0.0.3 top-10 0/1).
+- chess-best-move: **3/3 pass** (0.0.1 top-10 0/1, 0.0.3 top-10 1/1 -> pass looks repeatable with 0.0.3).
+- Model speed this job: ttft median 8.3s (x1.30 vs 6.4s ref), gen 202.3 tok/s (x0.88 faster than 177.5 ref).
+- Raw total 3310s (mean 552s); normalized 3210s (mean 535s) = turns*6.4 + ct/177.5 + tool.
