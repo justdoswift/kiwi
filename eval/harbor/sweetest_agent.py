@@ -46,7 +46,7 @@ class SweetestAgent(BaseAgent):
 
     @override
     def version(self) -> str | None:
-        return "0.0.1"
+        return "0.0.3"
 
     def __init__(
         self,
@@ -55,7 +55,7 @@ class SweetestAgent(BaseAgent):
         base_url: str | None = None,
         api_key: str = DEFAULT_API_KEY,
         timeout_sec: float | str | None = None,
-        max_turns: int | str = 40,
+        max_turns: int | str = 60,
         sweetest_repo: str = DEFAULT_SWEETEST_REPO,
         **kwargs: Any,
     ) -> None:

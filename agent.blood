@@ -227,7 +227,7 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
     } else { subagent_system_prompt() }
     let tools_json = tools_json_for(depth)
     let argv = std.text.join(std.os.args(), " ")
-    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.2\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
+    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.3\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
     let msgs: Vec<str> = []
     let resumed_n = 0u64
     if session_path.len() > 0u64 {
@@ -263,14 +263,16 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
     let sent50 = false
     let sent75 = false
     let sent90 = false
-    let compact_at = std.num.parse_u64(env_or("SWEETEST_COMPACT_AT_TOKENS", "60000")) ?? 60000u64
-    let compact_tool_chars = std.num.parse_u64(env_or("SWEETEST_COMPACT_TOOL_CHARS", "4000")) ?? 4000u64
+    let compact_at = std.num.parse_u64(env_or("SWEETEST_COMPACT_AT_TOKENS", "200000")) ?? 200000u64
+    let compact_tool_chars = std.num.parse_u64(env_or("SWEETEST_COMPACT_TOOL_CHARS", "8000")) ?? 8000u64
     let last_prompt_tokens = 0u64
+    let silent_turns = 0u64
+    let reminder_on = env_or("SWEETEST_PROGRESS_REMINDER", "1") != "0"
     while turn < max_turns {
         turn += 1u64
         if compact_at > 0u64 && last_prompt_tokens >= compact_at {
             let before = std.text.join(msgs, ",").len()
-            let n = compact_tool_messages(mut msgs, 8u64, compact_tool_chars)
+            let n = compact_tool_messages(mut msgs, 16u64, compact_tool_chars)
             if n > 0u64 {
                 let after = std.text.join(msgs, ",").len()
                 trace_emit(mut tr, "compact", "\"turn\":${std.text.show(turn)},\"compacted\":${std.text.show(n)},\"chars_before\":${std.text.show(before)},\"chars_after\":${std.text.show(after)},\"prompt_tokens\":${std.text.show(last_prompt_tokens)}")
@@ -280,7 +282,8 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
         let ephemeral = ""
         if turn > 1u64 {
             let now_ns = std.perf.now_ns()
-            if !last_assistant_had_text && (last_reminder_ns == 0u64 || now_ns - last_reminder_ns >= 20u64 * 1000000000u64) {
+            if last_assistant_had_text { silent_turns = 0u64 } else { silent_turns += 1u64 }
+            if reminder_on && silent_turns >= 2u64 && (last_reminder_ns == 0u64 || now_ns - last_reminder_ns >= 60u64 * 1000000000u64) {
                 std.text.push(mut ephemeral, ",{\"role\":\"system\",\"content\":${json_escape(progress_reminder())}}")
                 last_reminder_ns = now_ns
                 trace_emit(mut tr, "progress_reminder", "\"turn\":${std.text.show(turn)}")
