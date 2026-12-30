@@ -103,7 +103,7 @@ pub fn help_text() -> str {
     std.text.push(mut s, "  SWEETEST_LOG_DIR          Trace directory (SWEETEST_LOG=0 disables tracing)\n")
     std.text.push(mut s, "  SWEETEST_SESSION_DIR      Session directory (default ~/.local/share/sweetest/sessions)\n")
     std.text.push(mut s, "  SWEETEST_TIME_BUDGET_SEC  Time budget; adds the budget prompt and 50/75/90% reminders\n")
-    std.text.push(mut s, "  SWEETEST_STREAM           auto (default: stderr is a TTY) | 1 | 0 - stream content deltas to stderr\n  SWEETEST_MAX_TOKENS       Max completion tokens per request (default 32768)\n")
+    std.text.push(mut s, "  SWEETEST_STREAM           auto (default: stderr is a TTY) | 1 | 0 - stream content deltas to stderr\n  SWEETEST_MAX_TOKENS       Max completion tokens per request (default 32768)\n  SWEETEST_REASONING_EFFORT Optional reasoning_effort for the request (none | low | high | max; default unset)\n")
     std.text.push(mut s, "  SWEETEST_COMPACT_AT_TOKENS / SWEETEST_COMPACT_TOOL_CHARS   Context compaction thresholds (200000 / 8000)\n")
     std.text.push(mut s, "  SWEETEST_PROGRESS_REMINDER  1 (default) | 0 - disable the ephemeral progress reminder message\n")
     std.text.push(mut s, "  SWEETEST_RETRY_BASE_MS    Retry backoff base in ms (1000; up to 5 attempts on transport/429/5xx/empty stream)\n")
