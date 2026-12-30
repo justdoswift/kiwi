@@ -329,3 +329,24 @@ Raw 0.0.4 = 4120s (mean 412s) vs 0.0.3 4462s; this run's model was slower (ttft 
 Image tasks: code-from-image 36 turns/597s -> 8 turns/81s; chess-best-move 32 turns/582s -> 10 turns/145s (no OCR/stockfish detour).
 Gateway log for the run: 131 requests, 1 failed try `502 room` (32768 cap still hit by one 51k-reasoning request; adaptive, 261s wasted before the gateway retry) — raising max_tokens to 65536 would cover that case.
 Quality unchanged 7/10; batched-eval-parity still 0/1 (n=3 recheck was 2/3), bun/cargo still 0/1 with the same failing tests.
+
+## 0.0.4 P2 A/B: SWEETEST_REASONING_EFFORT=none (2026-12-30/31)
+
+Job `jobs-sweetest/sweetest-top10-v004-effnone`; same 10 tasks, model/gateway, `timeout_sec=1200`, `-k 1 -n 4`, `--ak reasoning_effort=none` (gateway routing log confirms effort=none and reasoning tokens = 0 for all 341 requests).
+
+| task | reward | failed | turns | norm_s |
+|---|---|---|---|---|
+| adaptive-rejection-sampler | 0.0 | 1 | 60 | 696 |
+| batched-eval-parity | 0.0 | 4 | 60 | 780 |
+| bun-sourcemap-leak | 0.0 | 5 | 56 | 507 |
+| caffe-cifar-10 | 1.0 | 0 | 25 | 644 |
+| cancel-async-tasks | 0.0 | 5 | 7 | 70 |
+| cargo-flight-dispatch | 0.0 | 8 | 19 | 194 |
+| chess-best-move | 0.0 | 1 | 35 | 319 |
+| circuit-fibsqrt | 0.0 | 1 | 60 | 610 |
+| code-from-image | 1.0 | 0 | 6 | 45 |
+| constraints-scheduling | 1.0 | 0 | 12 | 112 |
+
+Totals: passed **3/10** (default 7/10); turns 340 (default 131); ct 166775 (default 316565); tool 864s; norm 3979s (default 3126s); raw 4026s.
+Model speed this run: ttft median 6.7s (x1.05), gen 220.3 tok/s (x0.81 faster).
+Conclusion: reasoning is load-bearing. Turning it off cuts generation time 3x but the model flails (turns 131->340, 4 tasks hit the 60-turn cap), loses 4 passing tasks, and normalized time gets worse. Keep effort unset (default) for sweetest.
