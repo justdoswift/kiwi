@@ -161,3 +161,23 @@ Job: `jobs-sweetest/sweetest-cargo-v4`, task `terminal-bench/cargo-flight-dispat
 4. **Compaction bug** (v3): re-clipped already-clipped tool content every turn (`compacted:3` with `chars_before == chars_after`). Fixed to skip content containing "chars omitted" -> 0 compact events in v4.
 5. **v3 23-turn outlier** was model behavior: turns 5-18 spent writing/debugging its own /tmp/analyze.py via bash python heredocs + sed (shadowed module names, mis-fixed reserve), and probed `/tmp/sweetest-instruction.txt` + `/opt/sweetest` for hidden tests; first edit at turn 19. Baseline Sweet trials also did python exploration (turns 4-7) before editing at turns 8-10, just fewer iterations.
 6. **Remaining deltas**: sweetest prompt still lacks Sweet's `docs` (1,095 chars, Pi docs), `model` (129), `cwd` (17) and the full TS-declaration tool docs (5.6k vs 13.3k chars, mostly because Sweet lists ego_browser/workspace_snapshot tools we don't have); tool results return JSON objects with `output` field whereas Sweet's read/edit/write return plain strings. Pass rate 0/5 and failed mean 8.0 vs 7.4 unchanged across v2-v4.
+
+## n=5 (sweetest v5: edit returns changed-lines diff, write returns lines/bytes)
+
+Job: `jobs-sweetest/sweetest-cargo-v5`, task `terminal-bench/cargo-flight-dispatch`, same model / timeout / -k 5 -n 5. Linux binary 3.60MB (commit f6f12cd).
+
+| trial | reward | failed | turns | elapsed_ms | prompt_tokens | completion_tokens |
+|---|---|---|---|---|---|---|
+| 2dmVwgz | 0 | 8 | 9 | 328219 | 220948 | 37215 |
+| 6XXWjgP | 0 | 8 | 13 | 394932 | 382548 | 44469 |
+| JTWxExp | 0 | 8 | 13 | 328182 | 327034 | 26953 |
+| L6m9sMm | 0 | 8 | 13 | 324733 | 330074 | 27979 |
+| TstW8iY | 0 | 8 | 22 | 499960 | 837683 | 50417 |
+
+- pass 0/5; failed mean **8.0**; turns mean **14.0**; elapsed mean **375s**; prompt mean 419,657; completion mean 37,406.
+- Phase breakdown (turns before first edit / edit block / turns after last edit):
+  - v4: turns 12.2 = explore 6.4 + edit 2.8 + verify 3.0
+  - v5: turns 14.0 = explore 10.4 + edit 1.8 + verify 1.8
+- The edit-diff snippet did cut post-edit verification turns (3.0 -> 1.8), but exploration went up (6.4 -> 10.4) because TstW8iY spent 18 turns in bash re-deriving fuel/weight feasibility before its first edit (single outlier; the other four trials are 9/13/13/13 with explore 6-10). Excluding it: turns 12.0, verify 1.5.
+- Same model behaviour as the v3 outlier: the model re-runs its own python analysis scripts questioning the reserve/empty-weight semantics rather than editing. Not a harness turn overhead.
+- All five still fail the same 8 tests (reward 0).
