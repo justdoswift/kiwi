@@ -31,6 +31,37 @@ fn serve_ensure_dir(dir: str) needs { std.sys.Fs } {
     let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false }
 }
 
+fn clip_title(t: str) -> str {
+    let s = std.text.trim(t.clone())
+    if s.len() == 0u64 { return "" }
+    if s.len() <= 36u64 { return s }
+    let cut = s.floor_char_boundary(36u64)
+    "${s[0u64..cut]}…"
+}
+
+fn title_from_line(line: str) -> str {
+    let b = std.bytes.of_str(line.clone())
+    let c = std.json.Cursor.new(b)
+    let role = try { c.opt_str("role")? ?? "" } catch { _ => "" }
+    if role != "user" { return "" }
+    let content = try { c.opt_str("content")? ?? "" } catch { _ => "" }
+    let t = std.text.trim(content.clone())
+    let i = 0u64
+    while i < t.len() {
+        if t.byte(i) == 10u8 { return clip_title(t[0u64..i].clone()) }
+        i += 1u64
+    }
+    clip_title(t)
+}
+
+fn session_title(lines: Vec<str>) -> str {
+    for l in lines {
+        let t = title_from_line(l.clone())
+        if t.len() > 0u64 { return t }
+    }
+    ""
+}
+
 /// Handles one request line and returns one response line (without newline).
 fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let bytes = std.bytes.of_str(line.clone())
@@ -49,11 +80,13 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
         for e in names {
             if e.name.ends_with(".jsonl") {
                 let p = "${dir}/${e.name}"
-                let n = session_load(p.clone()).len()
+                let lines = session_load(p.clone())
+                let n = lines.len()
+                let title = session_title(lines)
                 let sid = e.name[0u64..e.name.len() - 6u64].clone()
                 if n_i > 0u64 { std.text.push(mut arr, ",") }
                 n_i += 1u64
-                std.text.push(mut arr, "{\"id\":${json_escape(sid)},\"messages\":${std.text.show(n)}}")
+                std.text.push(mut arr, "{\"id\":${json_escape(sid)},\"messages\":${std.text.show(n)},\"title\":${json_escape(title)}}")
             }
         }
         return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":[${arr}]}"
