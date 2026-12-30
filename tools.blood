@@ -240,6 +240,15 @@ pub fn tool_read(args: str) -> str needs { std.sys.Fs } {
     "{\"output\":${js},\"total_lines\":${ts},\"offset\":${os},\"has_more\":${more}}"
 }
 
+priv fn write_ok_json(path: str, content: str) -> str {
+    let nlines = count_lines(content.clone())
+    let plural = if nlines == 1u64 { "" } else { "s" }
+    let nb = content.len()
+    let msg = "Wrote ${path} (${std.text.show(nlines)} line${plural}, ${std.text.show(nb)} bytes)."
+    let jm = json_escape(msg.clone())
+    "{\"output\":${jm}}"
+}
+
 pub fn tool_write(args: str) -> str needs { std.sys.Fs } {
     let path = arg_str(args, "path") ?? ""
     if path.len() == 0u64 { return err_json("write: missing path") }
@@ -253,13 +262,11 @@ pub fn tool_write(args: str) -> str needs { std.sys.Fs } {
             let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { _ => false }
             let ok2 = try { std.sys.Fs.write(path, std.bytes.of_str(content))?; true } catch { _ => false }
             if !ok2 { return err_json("write: failed to write ${path}") }
-            let ns = std.text.show(n)
-            return "{\"output\":\"wrote ${ns} bytes to ${path}\"}"
+            return write_ok_json(path.clone(), content.clone())
         }
         return err_json("write: failed to write ${path}")
     }
-    let ns = std.text.show(n)
-    "{\"output\":\"wrote ${ns} bytes to ${path}\"}"
+    write_ok_json(path.clone(), content.clone())
 }
 
 priv fn parent_dir(path: str) -> str {
@@ -414,6 +421,95 @@ pub fn edit_failure_hint(path: str, text: str, old: str, reason: str) -> str {
     ""
 }
 
+/// 1-based line number helpers for edit result snippets.
+priv fn line_index_at(text: str, pos: u64) -> u64 {
+    let n = 0u64
+    let i = 0u64
+    let lim = std.num.min(pos, text.len())
+    while i < lim {
+        if text.byte(i) == 10u8 { n += 1u64 }
+        i += 1u64
+    }
+    n
+}
+
+priv fn block_line_count(block: str) -> u64 {
+    if block.len() == 0u64 { return 0u64 }
+    let n = 0u64
+    let i = 0u64
+    while i < block.len() {
+        if block.byte(i) == 10u8 { n += 1u64 }
+        i += 1u64
+    }
+    if block.byte(block.len() - 1u64) == 10u8 { n } else { n + 1u64 }
+}
+
+priv fn split_block_lines(block: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if block.len() == 0u64 { return out }
+    let start = 0u64
+    let i = 0u64
+    while i < block.len() {
+        if block.byte(i) == 10u8 {
+            out.push(block[start..i].clone())
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if start < block.len() { out.push(block[start..block.len()].clone()) }
+    out
+}
+
+/// Render the changed lines of an edit the way Sweet 0.0.94 does:
+/// context lines, "-old" removed lines, "+new" added lines, capped at 3000 chars.
+pub fn edit_changed_lines(original: str, spans: Vec<(u64, u64, str)>) -> str {
+    let lines = std.text.lines(original.clone())
+    let out = ""
+    for sp in spans {
+        let s = sp.0
+        let e = sp.1
+        let old_block = original[s..e].clone()
+        let old_count = block_line_count(old_block.clone())
+        let new_lines = split_block_lines(sp.2.clone())
+        let new_count = new_lines.len()
+        let old_s = line_index_at(original.clone(), s)
+        let ctx = 3u64
+        let from_line = if old_s > ctx { old_s - ctx } else { 0u64 }
+        let to_line = std.num.min(lines.len(), old_s + old_count + ctx)
+        if from_line > 0u64 { std.text.push(mut out, "    ...\\n") }
+        let i = from_line
+        while i < old_s {
+            std.text.push(mut out, " ${std.text.show(i + 1u64)} ${lines[i]}\\n")
+            i += 1u64
+        }
+        let r = 0u64
+        while r < old_count {
+            if old_s + r < lines.len() {
+                std.text.push(mut out, "-${std.text.show(old_s + r + 1u64)} ${lines[old_s + r]}\\n")
+            }
+            r += 1u64
+        }
+        let a = 0u64
+        while a < new_count {
+            std.text.push(mut out, "+${std.text.show(old_s + a + 1u64)} ${new_lines[a]}\\n")
+            a += 1u64
+        }
+        let k = old_s + old_count
+        while k < to_line {
+            let ln_new = old_s + new_count + (k - old_s - old_count) + 1u64
+            std.text.push(mut out, " ${std.text.show(ln_new)} ${lines[k]}\\n")
+            k += 1u64
+        }
+        if to_line < lines.len() { std.text.push(mut out, "    ...\\n") }
+    }
+    if out.len() > 3000u64 {
+        let cut = out[0..std.text.floor_char_boundary(out, 3000u64)].clone()
+        return "${cut}\\n[... diff cut; read the file to see the rest]"
+    }
+    out
+}
+
+
 pub fn tool_edit(args: str) -> str needs { std.sys.Fs } {
     let path = arg_str(args, "path") ?? ""
     if path.len() == 0u64 { return err_json("edit: missing path") }
@@ -484,10 +580,13 @@ pub fn tool_edit(args: str) -> str needs { std.sys.Fs } {
         pos = sp.1
     }
     std.text.push(mut updated, text[pos..text.len()].clone())
-    let ok = try { std.sys.Fs.write(path.clone(), std.bytes.of_str(updated))?; true } catch { _ => false }
+    let ok = try { std.sys.Fs.write(path.clone(), std.bytes.of_str(updated.clone()))?; true } catch { _ => false }
     if !ok { return err_json("edit: failed to write ${path}") }
-    let ns = std.text.show(n_edits)
-    "{\"output\":\"edited ${path} (${ns} replacement(s))\"}"
+    let snip = edit_changed_lines(text.clone(), spans.clone())
+    let plural = if n_edits == 1u64 { "" } else { "s" }
+    let msg = "Edited ${path} (${std.text.show(n_edits)} replacement${plural}). Changed lines (- old, + new):\n${snip}"
+    let jm = json_escape(msg.clone())
+    "{\"output\":${jm}}"
 }
 
 /// Simple glob matcher: '*' matches any run, '?' one char. Case-sensitive.

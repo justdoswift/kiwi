@@ -7,9 +7,9 @@ test "edit supports multiple edits and rejects overlap" {
         let f = std.test.TempDir.join(t, "e.txt")?
         let p = json_escape(f)
         let w = tool_dispatch("write", "{\"path\":${p},\"content\":\"alpha\\nbeta\\ngamma\\ndelta\\n\"}")
-        assert w.contains("wrote")
+        assert w.contains("Wrote")
         let r = tool_dispatch("edit", "{\"path\":${p},\"edits\":[{\"old\":\"alpha\",\"new\":\"ALPHA\"},{\"old\":\"gamma\",\"new\":\"GAMMA\"}]}")
-        assert r.contains("2 replacement(s)")
+        assert r.contains("2 replacements") && r.contains("Changed lines") && r.contains("-1 alpha") && r.contains("+1 ALPHA") && r.contains("-3 gamma") && r.contains("+3 GAMMA")
         let rd = tool_dispatch("read", "{\"path\":${p}}")
         assert rd.contains("ALPHA") && rd.contains("GAMMA")
         assert !rd.contains("alpha") && !rd.contains("gamma")

@@ -96,7 +96,7 @@ Run a bash command in a fresh shell in the working directory and return its comb
 - Download/install commands (curl, wget, git clone/fetch/pull/push, npm/pip/go install/get) get a 30s first timeout when no timeout is given. When one is cut off, estimate its speed from what it already fetched and project the total time: if the projection is over 10 minutes, warn the user with the estimate and switch approach (faster mirror/source, smaller scope, or skip it); otherwise rerun with an explicit timeout or background: true.
 
 ### edit
-Edit one file by exact text replacement. Read the target lines first with tools.read and copy each old string exactly from the current file, including indentation and JS/string escaping; it must match exactly once in the original file. Keep edits disjoint and put all changes to one file in a single call: tools.edit({ path, edits: [{ old, new }, ...] }); a single tools.edit({ path, old, new }) also works.
+Edit one file by exact text replacement. Read the target lines first with tools.read and copy each old string exactly from the current file, including indentation and JS/string escaping; it must match exactly once in the original file. Keep edits disjoint and put all changes to one file in a single call: tools.edit({ path, edits: [{ old, new }, ...] }); a single tools.edit({ path, old, new }) also works. The result shows the changed lines so you can confirm the edit without re-reading the file.
 
 - Use edit for targeted changes. Batch changes to one file in a single call.
 - Each old string must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.
