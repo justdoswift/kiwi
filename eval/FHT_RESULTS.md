@@ -262,3 +262,27 @@ Script: `eval/normalize_speed.py <job-dir>`.
 | fht-sweet-blood-top10-20261228 | 8/10 | 134 | 2918 | 507 | 297297 | 3040 (304s) |
 | fht-justgo-top10 | 4/8 | 135 | 5450 | 1364 | 461385 | 4827 (603s) |
 | fht-pi-top10 | 4/7 | 143 | 4360 | 945 | 267549 | 3367 (481s) |
+
+## 0.0.3 top-10 rerun (2026-12-30) — speed changes
+
+Job \`jobs-sweetest/sweetest-top10-v003\`; same 10 tasks, same model/gateway (\`magpie/openkodo/deepseek-v4.1-flash-1214\`), \`timeout_sec=1200\`, \`-k 1 -n 4\`.
+0.0.3 changes: compact threshold 60k->200k tokens, compact keep_last 8->16, compact tool chars 4k->8k; single blocking wait guidance instead of sleep-20 polls; progress reminder only after 2 silent turns and >=60s (switch \`SWEETEST_PROGRESS_REMINDER=0\`); adapter default max_turns 40->60.
+
+| task | 0.0.1 reward | 0.0.3 reward | 0.0.1 turns | 0.0.3 turns | 0.0.1 norm | 0.0.3 norm | 0.0.1 compacts | 0.0.3 compacts |
+|---|---|---|---|---|---|---|---|---|
+| adaptive-rejection-sampler | 1.0 | 1.0 | 8 | 12 | 508 | 413 | 0 | 0 |
+| batched-eval-parity | 1.0 | 0.0 | 40 | 15 | 640 | 698 | 8 | 0 |
+| bun-sourcemap-leak | 0.0 | 0.0 | 17 | 19 | 250 | 265 | 0 | 0 |
+| caffe-cifar-10 | 1.0 | 1.0 | 38 | 33 | 680 | 855 | 0 | 0 |
+| cancel-async-tasks | 1.0 | 1.0 | 6 | 10 | 150 | 161 | 0 | 0 |
+| cargo-flight-dispatch | 0.0 | 0.0 | 19 | 15 | 489 | 316 | 2 | 0 |
+| chess-best-move | 0.0 | 1.0 | 26 | 32 | 451 | 566 | 0 | 0 |
+| circuit-fibsqrt | 1.0 | 1.0 | 5 | 8 | 217 | 306 | 0 | 0 |
+| code-from-image | 1.0 | 1.0 | 40 | 36 | 660 | 611 | 3 | 0 |
+| constraints-scheduling | 1.0 | 1.0 | 3 | 3 | 34 | 32 | 0 | 0 |
+
+Totals: 0.0.1 passed 7/10, turns 202, raw 5065s, ct 369574, tool 703s, norm 4078s (mean 408s), compacts 13, reminders 76.
+Totals: 0.0.3 passed 7/10, turns 183, raw 4462s, ct 366466, tool 988s, norm 4223s (mean 422s), compacts 0, reminders 20.
+Model speed: 0.0.1 ttft median 6.8s / gen 177.5 tok/s; 0.0.3 ttft median 8.7s / gen 185.9 tok/s (ttft x1.36 slower run).
+Harness-only normalized (turns*6.4 + ct/177.5, excluding tool): 0.0.1 3375s vs 0.0.3 3236s (-4.1%). Total norm is slightly higher (+3.6%) because tool time rose 703s->988s (longer caffe build/training and model-chosen commands this run).
+Quality: pass count unchanged 7/10; pass set swapped batched-eval-parity 1->0 (model stopped after 15 turns and failed 2 tests; 0.0.1 took 40 turns) and chess-best-move 0->1. Single run, so this is noise-level.
