@@ -1,0 +1,13 @@
+namespace sweetest
+
+test "subagent tool only appears at depth 0" {
+    let t0 = tools_json_for(0u64)
+    assert t0.contains("\"name\":\"codemode\"")
+    assert t0.contains("\"name\":\"subagent\"")
+    assert t0.starts_with("[") && t0.ends_with("]")
+    let t1 = tools_json_for(1u64)
+    assert t1.contains("\"name\":\"codemode\"")
+    assert !t1.contains("\"name\":\"subagent\"")
+    assert subagent_system_prompt().contains("subagent")
+    assert system_prompt(0u64).contains("subagent")
+}

@@ -4,13 +4,27 @@ pub fn codemode_tool_json() -> str {
     r#"{"type":"function","function":{"name":"codemode","description":"Run JavaScript (async) in a sandboxed QuickJS runtime. Use text(...) to print output. Inside the script you can await tools.bash({command, timeout_ms?, background?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}) or tools.edit({path, edits:[{old,new}]}), tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?}), tools.checklist({todos:[{text,status}]}). Each returns a JSON object. Use store(key, value) / load(key) for small JSON values that must survive between codemode calls. Do many tool calls in one script to save round trips.","parameters":{"type":"object","properties":{"code":{"type":"string","description":"JavaScript source to execute. Use await tools.X(...) for tools and text(...) to produce output."}},"required":["code"]}}}"#
 }
 
+pub fn subagent_tool_json() -> str {
+    r#"{"type":"function","function":{"name":"subagent","description":"Delegate a self-contained task to a child agent with its own fresh context and the same codemode tool. Synchronous: returns the child's final report. Give exact paths, symbols and the output you need; the child cannot see your conversation.","parameters":{"type":"object","properties":{"prompt":{"type":"string","description":"Self-contained task for the child agent."},"max_turns":{"type":"integer","description":"Turn limit for the child (default 20)."}},"required":["prompt"]}}}"#
+}
+
+/// Tools exposed at a given depth: depth 0 gets codemode + subagent, deeper children only codemode.
+pub fn tools_json_for(depth: u64) -> str {
+    if depth == 0u64 { return "[${codemode_tool_json()},${subagent_tool_json()}]" }
+    "[${codemode_tool_json()}]"
+}
+
+pub fn subagent_guidance() -> str {
+    "## Delegating to subagents\n\nYou can call the subagent tool with a self-contained prompt to delegate a task to a child agent that has its own fresh context and the same codemode tool. It runs synchronously and returns the child's final report. Use it for independent exploration, implementation or review that would otherwise bloat your context; include exact paths, symbols and what output you need. Keep delegation small and infrequent: most tasks you should do yourself."
+}
+
 pub fn system_prompt(budget_sec: u64) -> str {
     let s = "You are a coding assistant running inside Sweetest, a coding agent harness. Help users inspect files, run commands, and modify code."
     std.text.push(mut s, "
 
 ## Tools
 
-You have one tool, codemode: run JavaScript (async) in a QuickJS sandbox. Inside the script call await tools.bash({command, timeout_ms?, background?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}) or tools.edit({path, edits:[{old,new}]}), tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?}), tools.checklist({todos}). Each returns a JSON object. Use text(...) to report output; store(key, value) / load(key) keep small JSON values across calls. Do many tool calls in one script to save round trips.")
+You have two tools. codemode: run JavaScript (async) in a QuickJS sandbox; inside the script call await tools.bash({command, timeout_ms?, background?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}) or tools.edit({path, edits:[{old,new}]}), tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?}), tools.checklist({todos}). Each returns a JSON object. Use text(...) to report output; store(key, value) / load(key) keep small JSON values across calls. Do many tool calls in one script to save round trips. subagent: delegate a self-contained task to a child agent with fresh context and the same codemode tool; it returns the child's final report.")
     std.text.push(mut s, "
 
 ")
@@ -60,7 +74,7 @@ You have about ${std.text.show(budget_sec)} seconds for this task. Plan so the r
 pub fn build_request_body(cfg: LlmConfig, messages_json: str, tools_json: str) -> str {
     let m = json_escape(cfg.model)
     let mt = std.text.show(cfg.max_tokens)
-    "{\"model\":${m},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":${mt},\"messages\":[${messages_json}],\"tools\":[${tools_json}]}"
+    "{\"model\":${m},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":${mt},\"messages\":[${messages_json}],\"tools\":${tools_json}}"
 }
 
 priv struct CallInfo {
@@ -149,15 +163,32 @@ pub fn compact_tool_messages(mut msgs: Vec<str>, keep_last: u64, max_chars: u64)
     changed
 }
 
+pub fn subagent_system_prompt() -> str {
+    let s = "You are a subagent inside Sweetest, a coding agent harness. You have one tool, codemode: run JavaScript (async) in a QuickJS sandbox; inside it call await tools.bash/read/write/edit/search/checklist and text(...) to report output."
+    std.text.push(mut s, "\n\nDo the task you were given completely and verify it, then reply with a concise report of what you found or changed (paths, line numbers, key facts, anything left undone). You have no conversation history from the parent: work only from the prompt.")
+    std.text.push(mut s, "\n\n")
+    std.text.push(mut s, codemode_syntax_guidance())
+    std.text.push(mut s, "\n\n")
+    std.text.push(mut s, problem_solving_guidance())
+    std.text.push(mut s, "\n\n")
+    std.text.push(mut s, finish_check_guidance())
+    s
+}
+
 pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
+    run_agent_ex(cfg, user_prompt, max_turns, 0u64)?
+}
+
+pub fn run_agent_ex(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
     let log_dir = trace_dir()
-    let tr = trace_open(log_dir.clone(), "agent")
+    let mode = if depth == 0u64 { "agent" } else { "subagent" }
+    let tr = trace_open(log_dir.clone(), mode)
     let budget_sec = env_budget_sec()
-    let sys_text = system_prompt(budget_sec)
-    let tools_json = codemode_tool_json()
+    let sys_text = if depth == 0u64 { system_prompt(budget_sec) } else { subagent_system_prompt() }
+    let tools_json = tools_json_for(depth)
     let cwd = std.sys.Fs.resolve(".") ?? ""
     let argv = std.text.join(std.os.args(), " ")
-    trace_emit(mut tr, "trace_start", "\"mode\":\"agent\",\"version\":\"0.1.0\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
+    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.1.0\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
     let msgs: Vec<str> = []
     let sys = json_escape(sys_text.clone())
     msgs.push("{\"role\":\"system\",\"content\":${sys}}")
@@ -301,6 +332,20 @@ pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs 
             let t_tool = std.perf.now_ns()
             let out = if tc.name == "codemode" {
                 eval_js(h, code, 600000u32)?
+            } else if tc.name == "subagent" {
+                let sprompt = arg_str(tc.arguments.clone(), "prompt") ?? ""
+                let smax = arg_u64(tc.arguments.clone(), "max_turns") ?? 20u64
+                if sprompt.len() == 0u64 {
+                    "{\"ok\":false,\"error\":\"subagent: missing prompt\"}"
+                } else {
+                    trace_emit(mut tr, "subagent_start", "\"turn\":${std.text.show(turn)},\"prompt\":${json_escape(clip_middle(sprompt.clone(), 2000u64))}")
+                    let t_sub = std.perf.now_ns()
+                    let sub_cfg = LlmConfig { base_url: cfg.base_url.clone(), api_key: cfg.api_key.clone(), model: cfg.model.clone(), max_tokens: cfg.max_tokens }
+                    let sub_out = run_agent_ex(sub_cfg, sprompt.clone(), smax, depth + 1u64)?
+                    let sub_ms = (std.perf.now_ns() - t_sub) / 1000000u64
+                    trace_emit(mut tr, "subagent_end", "\"turn\":${std.text.show(turn)},\"duration_ms\":${std.text.show(sub_ms)},\"chars\":${std.text.show(sub_out.len())}")
+                    "{\"ok\":true,\"output\":${json_escape(clip_middle(sub_out.clone(), 60000u64))},\"subagent_ms\":${std.text.show(sub_ms)}}"
+                }
             } else {
                 "{\"ok\":false,\"error\":\"unknown tool\"}"
             }
