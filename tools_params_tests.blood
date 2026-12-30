@@ -1,0 +1,57 @@
+namespace sweetest
+
+test "edit supports multiple edits and rejects overlap" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("sweetest")?
+        defer std.test.TempDir.close_quiet(move t)
+        let f = std.test.TempDir.join(t, "e.txt")?
+        let p = json_escape(f)
+        let w = tool_dispatch("write", "{\"path\":${p},\"content\":\"alpha\\nbeta\\ngamma\\ndelta\\n\"}")
+        assert w.contains("wrote")
+        let r = tool_dispatch("edit", "{\"path\":${p},\"edits\":[{\"old\":\"alpha\",\"new\":\"ALPHA\"},{\"old\":\"gamma\",\"new\":\"GAMMA\"}]}")
+        assert r.contains("2 replacement(s)")
+        let rd = tool_dispatch("read", "{\"path\":${p}}")
+        assert rd.contains("ALPHA") && rd.contains("GAMMA")
+        assert !rd.contains("alpha") && !rd.contains("gamma")
+        let bad = tool_dispatch("edit", "{\"path\":${p},\"edits\":[{\"old\":\"ALPHA\",\"new\":\"x\"},{\"old\":\"LPH\",\"new\":\"y\"}]}")
+        assert bad.contains("overlap")
+        let miss = tool_dispatch("edit", "{\"path\":${p},\"edits\":[{\"old\":\"zzz\",\"new\":\"x\"}]}")
+        assert miss.contains("not found")
+    }
+}
+
+test "search supports ignore_case, glob and files_only" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("sweetest")?
+        defer std.test.TempDir.close_quiet(move t)
+        let f1 = std.test.TempDir.join(t, "one.txt")?
+        let f2 = std.test.TempDir.join(t, "two.md")?
+        let p1 = json_escape(f1)
+        let p2 = json_escape(f2)
+        let _ = tool_dispatch("write", "{\"path\":${p1},\"content\":\"Hello World\\nsecond line\\n\"}")
+        let _ = tool_dispatch("write", "{\"path\":${p2},\"content\":\"hello again\\n\"}")
+        let dir = json_escape(std.test.TempDir.path(t))
+        let a = tool_dispatch("search", "{\"pattern\":\"Hello\",\"path\":${dir}}")
+        assert a.contains("one.txt") && !a.contains("two.md")
+        let b = tool_dispatch("search", "{\"pattern\":\"hello\",\"path\":${dir},\"ignore_case\":true}")
+        assert b.contains("Hello World")
+        let c = tool_dispatch("search", "{\"pattern\":\"hello\",\"path\":${dir},\"ignore_case\":true,\"glob\":\"*.md\"}")
+        assert c.contains("two.md") && !c.contains("one.txt")
+        let d = tool_dispatch("search", "{\"pattern\":\"hello\",\"path\":${dir},\"ignore_case\":true,\"files_only\":true}")
+        assert d.contains("one.txt") && d.contains("two.md")
+        assert !d.contains("second line")
+    }
+}
+
+test "read reports image placeholder" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("sweetest")?
+        defer std.test.TempDir.close_quiet(move t)
+        let f = std.test.TempDir.join(t, "pic.png")?
+        let _ = std.sys.Fs.write(f.clone(), std.bytes.of_str("not-a-real-png"))?
+        let p = json_escape(f)
+        let r = tool_dispatch("read", "{\"path\":${p}}")
+        assert r.contains("is_image")
+        assert r.contains("image/png")
+    }
+}

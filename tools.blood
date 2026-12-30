@@ -195,12 +195,28 @@ pub fn tool_bash(args: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.
     "{\"output\":${json_escape(text)},\"exit_code\":${cs},\"timed_out\":${ts},\"truncated\":${tr}${fp}}"
 }
 
+priv fn image_mime(path: str) -> str {
+    let lower = std.text.ascii_lower_str(path.clone())
+    if lower.ends_with(".png") { return "image/png" }
+    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { return "image/jpeg" }
+    if lower.ends_with(".gif") { return "image/gif" }
+    if lower.ends_with(".webp") { return "image/webp" }
+    if lower.ends_with(".bmp") { return "image/bmp" }
+    ""
+}
+
 pub fn tool_read(args: str) -> str needs { std.sys.Fs } {
     let path = arg_str(args, "path") ?? ""
     if path.len() == 0u64 { return err_json("read: missing path") }
+    let mime = image_mime(path.clone())
+    if mime.len() > 0u64 {
+        let size = try { std.sys.Fs.stat(path.clone())?.len } catch { _ => 0u64 }
+        let out = "Image ${path} [${mime}] (${std.text.show(size)} bytes). This is a text-only model, so the image pixels are not shown; use tools.bash (file, identify, python) to inspect it or describe what you need from it."
+        return "{\"output\":${json_escape(out)},\"is_image\":true,\"mime\":\"${mime}\"}"
+    }
     let offset = arg_u64(args, "offset") ?? 0u64
     let limit = arg_u64(args, "limit") ?? 2000u64
-    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { kind, .. } => return err_json("read: ${path}: ${kind.message()}"), _ => return err_json("read: ${path}: not valid utf-8") }
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { kind, .. } => return err_json("read: ${path}: ${kind.message()}"), _ => return err_json("read: ${path}: not valid utf-8 (binary file?)") }
     let lines = std.text.lines(text)
     let total = lines.len()
     let out = ""
@@ -395,50 +411,149 @@ pub fn edit_failure_hint(path: str, text: str, old: str, reason: str) -> str {
 
 pub fn tool_edit(args: str) -> str needs { std.sys.Fs } {
     let path = arg_str(args, "path") ?? ""
-    let old = arg_str(args, "old") ?? ""
-    let new = arg_str(args, "new") ?? ""
     if path.len() == 0u64 { return err_json("edit: missing path") }
-    if old.len() == 0u64 { return err_json("edit: missing old string") }
+    let edits: Vec<(str, str)> = []
+    let parse_err: str = try {
+        let bytes = std.bytes.of_str(args)
+        let c = std.json.Cursor.new(bytes)
+        if c.opt_field("edits")? is .Some(arr) {
+            if !(arr.kind()? is .Array) { return err_json("edit: edits must be an array of {old, new}") }
+            let it = arr
+            while it.next_elem()? is .Some(el) {
+                let old = el.opt_str("old")? ?? (el.opt_str("oldText")? ?? (el.opt_str("old_string")? ?? (el.opt_str("old_str")? ?? "")))
+                let new = el.opt_str("new")? ?? (el.opt_str("newText")? ?? (el.opt_str("new_string")? ?? (el.opt_str("new_str")? ?? "")))
+                edits.push((old, new))
+            }
+        } else {
+            let old = arg_str(args.clone(), "old") ?? (arg_str(args.clone(), "oldText") ?? (arg_str(args.clone(), "old_string") ?? (arg_str(args.clone(), "old_str") ?? "")))
+            let new = arg_str(args.clone(), "new") ?? (arg_str(args.clone(), "newText") ?? (arg_str(args.clone(), "new_string") ?? (arg_str(args.clone(), "new_str") ?? "")))
+            edits.push((old, new))
+        }
+        ""
+    } catch { std.json.Bad { .. } => "edit: invalid JSON arguments" }
+    if parse_err.len() > 0u64 { return err_json(parse_err.clone()) }
+    let n_edits = edits.len()
+    if n_edits == 0u64 { return err_json("edit: edits is empty") }
     let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { kind, .. } => return err_json("edit: ${path}: ${kind.message()}"), _ => return err_json("edit: ${path}: not valid utf-8") }
-    let count = 0u64
-    let from = 0u64
-    let scanning = true
-    while scanning {
-        let hit = try { text.find_from(old, from)? } catch { NotFound { .. } => break }
-        count += 1u64
-        from = hit + old.len()
-        if from > text.len() { scanning = false }
+    let spans: Vec<(u64, u64, str)> = []
+    let idx = 0u64
+    for e in edits {
+        if e.0.len() == 0u64 { return err_json("edit: edits[${std.text.show(idx)}] has an empty old string") }
+        let count = 0u64
+        let from = 0u64
+        let hit_pos = 0u64
+        let scanning = true
+        while scanning {
+            let hit = try { text.find_from(e.0.clone(), from)? } catch { NotFound { .. } => break }
+            count += 1u64
+            hit_pos = hit
+            from = hit + e.0.len()
+            if from > text.len() { scanning = false }
+        }
+        if count == 0u64 {
+            let hint = edit_failure_hint(path.clone(), text.clone(), e.0.clone(), "not_found")
+            return err_json("edit: edits[${std.text.show(idx)}] old string not found in ${path}${hint}")
+        }
+        if count > 1u64 {
+            let hint = edit_failure_hint(path.clone(), text.clone(), e.0.clone(), "multiple")
+            return err_json("edit: edits[${std.text.show(idx)}] old string occurs ${std.text.show(count)} times in ${path}; make it unique${hint}")
+        }
+        spans.push((hit_pos, hit_pos + e.0.len(), e.1.clone()))
+        idx += 1u64
     }
-    if count == 0u64 {
-        let hint = edit_failure_hint(path.clone(), text.clone(), old.clone(), "not_found")
-        return err_json("edit: old string not found in ${path}${hint}")
+    spans.sort_by { a, b => a.0.cmp(b.0) }
+    let k = 1u64
+    while k < spans.len() {
+        if spans[k].0 < spans[k - 1u64].1 {
+            let a_i = std.text.show(k - 1u64)
+            let b_i = std.text.show(k)
+            return err_json("edit: edits[${a_i}] and edits[${b_i}] overlap; merge them or make them disjoint")
+        }
+        k += 1u64
     }
-    if count > 1u64 {
-        let hint = edit_failure_hint(path.clone(), text.clone(), old.clone(), "multiple")
-        return err_json("edit: old string occurs ${std.text.show(count)} times in ${path}; make it unique${hint}")
+    let updated = ""
+    let pos = 0u64
+    for sp in spans {
+        std.text.push(mut updated, text[pos..sp.0].clone())
+        std.text.push(mut updated, sp.2.clone())
+        pos = sp.1
     }
-    let updated = std.text.replace(text, old, new)
-    let ok = try { std.sys.Fs.write(path, std.bytes.of_str(updated))?; true } catch { _ => false }
+    std.text.push(mut updated, text[pos..text.len()].clone())
+    let ok = try { std.sys.Fs.write(path.clone(), std.bytes.of_str(updated))?; true } catch { _ => false }
     if !ok { return err_json("edit: failed to write ${path}") }
-    "{\"output\":\"edited ${path}\"}"
+    let ns = std.text.show(n_edits)
+    "{\"output\":\"edited ${path} (${ns} replacement(s))\"}"
+}
+
+/// Simple glob matcher: '*' matches any run, '?' one char. Case-sensitive.
+pub fn glob_match(pat: str, name: str) -> bool {
+    let p = 0u64
+    let n = 0u64
+    let star = 0u64
+    let has_star = false
+    let mark = 0u64
+    while n < name.len() {
+        if p < pat.len() && (pat.byte(p) == 63u8 || pat.byte(p) == name.byte(n)) {
+            p += 1u64
+            n += 1u64
+        } else if p < pat.len() && pat.byte(p) == 42u8 {
+            star = p
+            has_star = true
+            p += 1u64
+            mark = n
+        } else if has_star {
+            p = star + 1u64
+            mark += 1u64
+            n = mark
+        } else {
+            return false
+        }
+    }
+    while p < pat.len() && pat.byte(p) == 42u8 { p += 1u64 }
+    p == pat.len()
+}
+
+priv fn file_base_name(path: str) -> str {
+    let i = path.len()
+    while i > 0u64 {
+        i -= 1u64
+        if path.byte(i) == 47u8 { return path[i + 1u64..path.len()].clone() }
+    }
+    path.clone()
 }
 
 pub fn tool_search(args: str) -> str needs { std.sys.Fs } {
     let pattern = arg_str(args, "pattern") ?? ""
     if pattern.len() == 0u64 { return err_json("search: missing pattern") }
     let root = arg_str(args, "path") ?? "."
-    let max_hits = arg_u64(args, "max_hits") ?? 200u64
+    let max_hits = arg_u64(args, "max_hits") ?? (arg_u64(args, "maxResults") ?? 200u64)
+    let ignore_case = arg_bool(args, "ignore_case") ?? (arg_bool(args, "ignoreCase") ?? false)
+    let files_only = arg_bool(args, "files_only") ?? (arg_bool(args, "filesOnly") ?? false)
+    let glob = arg_str(args, "glob") ?? ""
+    let pat = if ignore_case { std.text.ascii_lower_str(pattern.clone()) } else { pattern.clone() }
     let out = ""
     let hits = 0u64
     let dirs: Vec<str> = []
-    let root_is_file = try { std.sys.Fs.stat(root)?.kind is .File } catch { _ => false }
+    let root_is_file = try { std.sys.Fs.stat(root.clone())?.kind is .File } catch { _ => false }
     if root_is_file {
-        let text = try { std.sys.Fs.read_text(root)? } catch { _ => return err_json("search: cannot read ${root}") }
+        if glob.len() > 0u64 {
+            let base = file_base_name(root.clone())
+            if !glob_match(glob.clone(), base) && !glob_match(glob.clone(), root.clone()) {
+                return "{\"output\":\"\",\"hits\":0}"
+            }
+        }
+        let text = try { std.sys.Fs.read_text(root.clone())? } catch { _ => return err_json("search: cannot read ${root}") }
         let lines = std.text.lines(text)
         let ln = 0u64
         for line in lines {
             ln += 1u64
-            if line.contains(pattern) {
+            let hay = if ignore_case { std.text.ascii_lower_str(line.clone()) } else { line.clone() }
+            if hay.contains(pat.clone()) {
+                if files_only {
+                    hits += 1u64
+                    std.text.push(mut out, "${root}\n")
+                    break
+                }
                 let lns = std.text.show(ln)
                 std.text.push(mut out, "${root}:${lns}: ${line}\n")
                 hits += 1u64
@@ -461,12 +576,27 @@ pub fn tool_search(args: str) -> str needs { std.sys.Fs } {
                 if !e.hidden { dirs.push(full) }
             } else if e.kind is .File {
                 if e.hidden { continue }
-                let text = try { std.sys.Fs.read_text(full)? } catch { _ => continue }
+                if glob.len() > 0u64 {
+                    let matched = glob_match(glob.clone(), e.name.clone())
+                    if !matched && glob.contains("/") { matched = glob_match(glob.clone(), full.clone()) }
+                    if !matched { continue }
+                }
+                let text = try { std.sys.Fs.read_text(full.clone())? } catch { _ => continue }
                 let lines = std.text.lines(text)
                 let ln = 0u64
+                let matched_here = false
                 for line in lines {
                     ln += 1u64
-                    if line.contains(pattern) {
+                    let hay = if ignore_case { std.text.ascii_lower_str(line.clone()) } else { line.clone() }
+                    if hay.contains(pat.clone()) {
+                        if files_only {
+                            if !matched_here {
+                                std.text.push(mut out, "${full}\n")
+                                hits += 1u64
+                                matched_here = true
+                            }
+                            break
+                        }
                         let lns = std.text.show(ln)
                         std.text.push(mut out, "${full}:${lns}: ${line}\n")
                         hits += 1u64
