@@ -95,3 +95,32 @@ Jobs: `jobs-sweetest/sweetest-bun-v2`, `jobs-sweetest/sweetest-cargo-v2`. Same t
 
 Both still pass 0/5 on these two tasks; failed counts fell slightly (bun 3.8->3.4, cargo 10.0->7.8).
 Sweet 0.0.94 baseline for reference: bun 2.4, cargo 7.4.
+
+## n=5 (sweetest v3: added Sweet 0.0.94 codemode tool docs to the system prompt; read 1-based; bash timeout seconds)
+
+Job: `jobs-sweetest/sweetest-cargo-v3`, task `terminal-bench/cargo-flight-dispatch`, same model / timeout / -k 5 -n 5. Linux binary rebuilt 2026-12-30 15:00 (3.55MB).
+
+| trial | reward | failed | turns | elapsed_ms | prompt_tokens | completion_tokens |
+|---|---|---|---|---|---|---|
+| 72ULJeq | 0 | 8 | 23 | 444361 | 858097 | 46933 |
+| HEg3ekz | 0 | 8 | 12 | 371161 | 360230 | 41291 |
+| K3ZxTrY | 0 | 8 | 13 | 349284 | 396849 | 43573 |
+| ftCV2UD | 0 | 8 | 9 | 287214 | 219104 | 36748 |
+| hwHrQNN | 0 | 8 | 11 | 253342 | 274174 | 31932 |
+
+- pass 0/5; failed mean **8.0** ([8,8,8,8,8]); turns mean **13.6**; elapsed mean **341s**; prompt mean 421,690; completion mean 40,095.
+- Excluding the 23-turn outlier 72ULJeq: turns mean 11.25, elapsed mean 315s, prompt mean 312,589.
+- 0 stream_retry, 0 subagent calls, 3 compact events.
+
+### cargo comparison (baseline / v2 / v3)
+
+| metric | Sweet 0.0.94 baseline | sweetest v2 | sweetest v3 |
+|---|---|---|---|
+| turns (requests) | 10.0 | 17.4 | **13.6** (11.25 without outlier) |
+| prompt tokens/req | 31,788 | 32,900 | 31,006 |
+| output tokens/req | 3,708 | 2,613 | 2,948 |
+| elapsed/req | 27.6s | 29.3s | 25.1s |
+| total elapsed | 276s | 510s | **341s** |
+| total prompt tokens | 317,882 | 572,471 | **421,690** |
+
+- Adding the codemode tool docs cut cargo turns from 17.4 to 13.6 and elapsed from 510s to 341s (single job run, 5 concurrent, so fairer than v2's 10-container run). Pass rate unchanged (0/5); failed count 8.0 vs baseline 7.4.
