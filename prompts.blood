@@ -77,6 +77,51 @@ pub fn codemode_syntax_guidance() -> str {
 - Keep scripts short. Check r.ok / r.exit_code and r.output instead of assuming success; use text(...) for the final output. A syntax error stops the whole script before any tool runs; fix the reported line and column and retry."##
 }
 
+pub fn codemode_tools_guidance() -> str {
+    r##"## Codemode tools
+
+### read
+Read a text file (up to 2000 lines per call; use offset/limit for more) or an image (jpg, png, gif, webp, bmp), which is returned with its path. offset is the 1-based line number to start from; the result is { output, total_lines, offset, has_more }.
+
+- Use read to examine files instead of cat or sed.
+
+### bash
+Run a bash command in a fresh shell in the working directory and return its combined stdout and stderr. Stopped after 300s unless timeout_ms (or timeout in seconds) is set; background jobs (cmd > log 2>&1 &) keep running. Set background: true to start a long-running command detached and return immediately with pid, log_path and status_path instead of waiting. Output over 12000 chars keeps the start and end, and the full output is saved to a file. Result: { output, exit_code, timed_out, truncated, full_output_path? } (background: { output, background, pid, log_path, status_path }).
+
+- bash stops a foreground command after 300s by default; start long-running services in the background and they keep running after the call returns.
+- Use tools.bash({command, background: true}) for commands that may take more than about 20s (builds, tests, releases, CI/Jenkins waits). It returns pid, log_path and status_path immediately. Do other independent work, then check each job at most once in a single short bash call (cat status_path; tail log_path); start all independent jobs first and check them together. Never wait with multi-minute sleep or polling loops (sleep 250, while kill -0, for i in $(seq ...)): do not wrap long commands in for/while sleep polling loops. Keep any explicit foreground wait under about 20s per call (sleep <= 20); if a loop is unavoidable, use an interval of at least 20s and one bounded pass rather than rapid polling.
+- When iterating on edits, run only the affected tests/packages and keep caches enabled (for Go omit -count=1 while iterating); run the full suite once at the end on the final tree. Never rerun an unchanged full test or build after formatting, docs, or git-status checks.
+- Before launching parallel builds or test workers, check available CPU/memory and cap concurrency to fit with headroom; if a command is killed by SIGKILL or exit 137 without output, assume OOM and reduce parallelism or run sequentially before retrying.
+- Recursive search commands (grep -r, rg, find, fd, tree, du) and git history searches (git grep, git log -S/-G/--all) are stopped after 10s instead of the default timeout. When one is cut off, do not retry it blind: use tools.search, narrow the path, exclude node_modules/.git/build/jobs, or limit the git path/revision range. If none of those gets it under 10s, tell the user what you searched and ask whether they accept a long-running search.
+- Download/install commands (curl, wget, git clone/fetch/pull/push, npm/pip/go install/get) get a 30s first timeout when no timeout is given. When one is cut off, estimate its speed from what it already fetched and project the total time: if the projection is over 10 minutes, warn the user with the estimate and switch approach (faster mirror/source, smaller scope, or skip it); otherwise rerun with an explicit timeout or background: true.
+
+### edit
+Edit one file by exact text replacement. Read the target lines first with tools.read and copy each old string exactly from the current file, including indentation and JS/string escaping; it must match exactly once in the original file. Keep edits disjoint and put all changes to one file in a single call: tools.edit({ path, edits: [{ old, new }, ...] }); a single tools.edit({ path, old, new }) also works.
+
+- Use edit for targeted changes. Batch changes to one file in a single call.
+- Each old string must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.
+
+### write
+Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories. Result: { output } reports bytes written.
+
+- Use write only for new files or complete rewrites.
+
+### search
+Search file contents quickly across files (substring match; skips .git, node_modules, target, build and hidden files by default). Use this instead of recursive grep/find when searching across files.
+
+- Use tools.search({pattern, path?, glob?, ignore_case?, files_only?, max_hits?}) for content search across files instead of grep -r or find. It returns path:line:text lines (or files_only paths) in { output, hits }; glob matches file names or paths with * and ?.
+
+### checklist
+Maintain the user-visible task checklist. Pass the complete ordered list in todos every time; it replaces the previous list ([] clears it). Call it as await tools.checklist({ todos: [...] }) inside a codemode script. Use it for ordinary multi-step tasks before starting: keep exactly one item in_progress, mark each item completed immediately when done, and remove or add items when the plan changes. Skip it for trivial single-step requests. Result: { output, completed, total }.
+
+### web_fetch
+Fetch a URL and return its readable Markdown text (via blood-search, truncated). Use it to read official docs, specs, or changelogs before guessing about an API, version, or formula. Args: { url, max_chars?, find? }; result: { output, chars, url }.
+
+- When a task points to a URL, or you are unsure about an API, version, or spec detail, fetch the official docs with web_fetch before guessing.
+
+All tools return a JSON object with an output field (see each result shape above); use text(...) to print."##
+}
+
 pub fn checklist_guidance() -> str {
     r##"## Task checklist
 

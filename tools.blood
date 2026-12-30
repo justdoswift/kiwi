@@ -127,6 +127,10 @@ pub fn tool_bash(args: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.
     if command.len() == 0u64 { return err_json("bash: missing command") }
     let background = arg_bool(args, "background") ?? false
     let timeout_arg = arg_u64(args, "timeout_ms") ?? 0u64
+    if timeout_arg == 0u64 {
+        let timeout_s = arg_u64(args, "timeout") ?? 0u64
+        if timeout_s > 0u64 { timeout_arg = timeout_s * 1000u64 }
+    }
     if background {
         let dir = output_dir()
         let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false }
@@ -214,13 +218,14 @@ pub fn tool_read(args: str) -> str needs { std.sys.Fs } {
         let out = "Image ${path} [${mime}] (${std.text.show(size)} bytes). This is a text-only model, so the image pixels are not shown; use tools.bash (file, identify, python) to inspect it or describe what you need from it."
         return "{\"output\":${json_escape(out)},\"is_image\":true,\"mime\":\"${mime}\"}"
     }
-    let offset = arg_u64(args, "offset") ?? 0u64
+    let offset = arg_u64(args, "offset") ?? 1u64
+    if offset < 1u64 { offset = 1u64 }
     let limit = arg_u64(args, "limit") ?? 2000u64
     let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { kind, .. } => return err_json("read: ${path}: ${kind.message()}"), _ => return err_json("read: ${path}: not valid utf-8 (binary file?)") }
     let lines = std.text.lines(text)
     let total = lines.len()
     let out = ""
-    let i = offset
+    let i = offset - 1u64
     let count = 0u64
     while i < total && count < limit {
         std.text.push(mut out, lines[i])

@@ -61,6 +61,8 @@ You have two tools. codemode: run JavaScript (async) in a QuickJS sandbox; insid
 
 ")
     std.text.push(mut s, reasoning_guidance())
+    std.text.push(mut s, "\n\n")
+    std.text.push(mut s, codemode_tools_guidance())
     if budget_sec > 0u64 {
         std.text.push(mut s, "
 
@@ -172,6 +174,8 @@ pub fn subagent_system_prompt() -> str {
     std.text.push(mut s, problem_solving_guidance())
     std.text.push(mut s, "\n\n")
     std.text.push(mut s, finish_check_guidance())
+    std.text.push(mut s, "\n\n")
+    std.text.push(mut s, codemode_tools_guidance())
     s
 }
 

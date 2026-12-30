@@ -1,0 +1,27 @@
+namespace sweetest
+
+test "system prompt includes codemode tool docs" {
+    let sp = system_prompt(0u64)
+    assert sp.contains("### read")
+    assert sp.contains("Use read to examine files instead of cat or sed.")
+    assert sp.contains("### edit")
+    assert sp.contains("### web_fetch")
+    assert codemode_tools_guidance().contains("offset is the 1-based line number")
+    assert subagent_system_prompt().contains("### bash")
+}
+
+test "read offset is 1-based" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("sweetest")?
+        defer std.test.TempDir.close_quiet(move t)
+        let f = std.test.TempDir.join(t, "r.txt")?
+        let p = json_escape(f)
+        let _ = tool_dispatch("write", "{\"path\":${p},\"content\":\"a\\nb\\nc\\nd\\n\"}")
+        let r = tool_dispatch("read", "{\"path\":${p},\"offset\":2,\"limit\":2}")
+        assert r.contains("\"output\":\"b\\nc\\n\"")
+        assert r.contains("\"offset\":2")
+        assert r.contains("\"has_more\":true")
+        let r0 = tool_dispatch("read", "{\"path\":${p}}")
+        assert r0.contains("\"output\":\"a\\nb\\nc\\nd\\n\"")
+    }
+}
