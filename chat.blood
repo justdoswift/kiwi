@@ -1,7 +1,8 @@
 namespace sweetest
 
 fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
-    std.sys.Env.var(name) ?? fallback
+    if std.sys.Env.var(name) is .Some(v) { if v.len() > 0u64 { return v.clone() } }
+    fallback.clone()
 }
 
 /// Builds a minimal OpenAI-compatible streaming chat request body for a single user prompt.

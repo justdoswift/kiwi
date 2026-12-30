@@ -68,13 +68,13 @@ class SweetestAgent(BaseAgent):
         # Harbor passes "magpie/provider/model"; the gateway expects "provider/model".
         if raw_model.startswith("magpie/"):
             raw_model = raw_model[len("magpie/"):]
-        self._model = raw_model
-        self._base_url = base_url or os.environ.get("SWEETEST_EVAL_BASE_URL") or DEFAULT_BASE_URL
-        self._api_key = api_key
-        self._timeout_sec = float(timeout_sec) if timeout_sec is not None else 1200.0
-        self._max_turns = int(max_turns)
-        self._repo = Path(sweetest_repo)
-        self._last_rc: int | None = None
+        self._sweetest_model = raw_model
+        self._sweetest_base_url = base_url or os.environ.get("SWEETEST_EVAL_BASE_URL") or DEFAULT_BASE_URL
+        self._sweetest_api_key = api_key
+        self._sweetest_timeout_sec = float(timeout_sec) if timeout_sec is not None else 1200.0
+        self._sweetest_max_turns = int(max_turns)
+        self._sweetest_repo = Path(sweetest_repo)
+        self._sweetest_last_rc: int | None = None
         super().__init__(*args, **kwargs)
 
     async def _upload_text(self, environment: BaseEnvironment, text: str, remote: str) -> None:
@@ -88,7 +88,7 @@ class SweetestAgent(BaseAgent):
 
     @override
     async def setup(self, environment: BaseEnvironment) -> None:
-        binary = self._repo / "build" / "sweetest-linux-amd64"
+        binary = self._sweetest_repo / "build" / "sweetest-linux-amd64"
         if not binary.exists():
             raise RuntimeError(f"Linux sweetest binary not found at {binary}")
         await environment.exec(
@@ -109,30 +109,30 @@ class SweetestAgent(BaseAgent):
         context: AgentContext,
     ) -> None:
         await self._upload_text(environment, instruction, str(REMOTE_INSTRUCTION))
-        budget = int(self._timeout_sec)
+        budget = int(self._sweetest_timeout_sec)
         cmd = (
             "set -o pipefail; "
-            f"export SWEETEST_BASE_URL={shlex.quote(self._base_url)}; "
-            f"export SWEETEST_API_KEY={shlex.quote(self._api_key)}; "
-            f"export SWEETEST_MODEL={shlex.quote(self._model)}; "
+            f"export SWEETEST_BASE_URL={shlex.quote(self._sweetest_base_url)}; "
+            f"export SWEETEST_API_KEY={shlex.quote(self._sweetest_api_key)}; "
+            f"export SWEETEST_MODEL={shlex.quote(self._sweetest_model)}; "
             f"export SWEETEST_LOG_DIR={shlex.quote(str(REMOTE_OUT_DIR))}/logs; "
             f"export SWEETEST_TIME_BUDGET_SEC={budget}; "
             f"export SWEETEST_OUTPUT_DIR=/tmp/sweetest-output; "
             f"mkdir -p \"$SWEETEST_LOG_DIR\" \"$SWEETEST_OUTPUT_DIR\"; "
-            f"{shlex.quote(str(REMOTE_BIN_DIR))}/sweetest agent \"$(cat {shlex.quote(str(REMOTE_INSTRUCTION))})\" {self._max_turns} "
+            f"{shlex.quote(str(REMOTE_BIN_DIR))}/sweetest agent \"$(cat {shlex.quote(str(REMOTE_INSTRUCTION))})\" {self._sweetest_max_turns} "
             f"> {shlex.quote(str(REMOTE_OUT_DIR))}/sweetest.txt 2> {shlex.quote(str(REMOTE_OUT_DIR))}/sweetest.err; "
             f"echo $? > {shlex.quote(str(REMOTE_OUT_DIR))}/exit_code"
         )
         result = await environment.exec(cmd, timeout_sec=budget)
-        self._last_rc = result.return_code
-        self.logger.info("Sweetest run finished (model=%s rc=%s)", self._model, result.return_code)
+        self._sweetest_last_rc = result.return_code
+        self.logger.info("Sweetest run finished (model=%s rc=%s)", self._sweetest_model, result.return_code)
 
     @override
     def populate_context_post_run(self, context: AgentContext) -> None:
         context.metadata = {
-            "sweetest_model": self._model,
-            "sweetest_base_url": self._base_url,
-            "sweetest_exit_code": self._last_rc,
+            "sweetest_model": self._sweetest_model,
+            "sweetest_base_url": self._sweetest_base_url,
+            "sweetest_exit_code": self._sweetest_last_rc,
         }
         logs_root = self.logs_dir / "sweetest" / "logs"
         summary = logs_root / "summary.jsonl"
