@@ -26,7 +26,7 @@ on Linux), no external runtime, no Node/Bun.
 | `trace.blood` | JSONL tracer (`sweetest-<wall_ns>-<pid>-agent.jsonl`) and `summary.jsonl` |
 | `chat.blood` | `smoke_chat` / `simple_chat_body` helpers |
 | `vendor/quickjs/` | QuickJS source (C) |
-| `vendor/qjs_host.c` | C shim: runtime/context, memory+stack limits, timeout interrupt, `text()`, `store()`/`load()`, `tools` proxy to Blood, call timing |
+| `vendor/qjs_host.c` | C shim: runtime/context, memory+stack limits, timeout interrupt, `text()`, `store()`/`load()`, `tools` proxy to Blood, call timing, syntax errors with line/column/source line, conservative template-literal backtick repair |
 | `eval/harbor/sweetest_agent.py` | Harbor adapter to run sweetest inside FHT tasks |
 | `scripts/build-linux.sh` | builds `build/sweetest-linux-amd64` (Debian 12 + clang-16 + Blood 0.0.26 in docker) |
 | `*_tests.blood` | `blood test` suite (22 tests) |
@@ -81,6 +81,10 @@ export SWEETEST_TIME_BUDGET_SEC=1200
 
 `subagent({prompt, max_turns?})` runs a child agent synchronously: fresh context, its own QuickJS runtime, the same codemode tool (children do not get `subagent`, so depth is 1), its own trace file (`...-subagent.jsonl`), and returns the child's final report as the tool result. No parallel fan-out, no role registry — a simple delegation like fx's.
 - `text(...)` — print output back to the model.
+
+### Codemode syntax errors
+
+A script that fails to parse never runs any tool. The error JSON carries the original line, column and source line (`"line"`, `"column"`, `"source"`, plus a readable `error` message). When the parse error looks like an unescaped backtick or `${...}` inside a JS template literal, the host retries once with inner backticks (and then interpolation markers) escaped; the repaired script is used only if the whole script parses (`"repaired": true`), otherwise the original error is returned.
 
 ## Trace
 

@@ -1,0 +1,61 @@
+namespace sweetest
+
+test "syntax error reports line, column and source line" {
+    provide { Qjs } {
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        defer Qjs.qjs_free(h)
+        let r = eval_js(h, "let x = 1;\nlet y = ;\nlet z = 3;", 2000u32)?
+        let _ = dbg(r.clone())
+        assert r.contains("\"ok\":false")
+        assert r.contains("line 2")
+        assert r.contains("Source: let y = ;")
+        assert r.contains("\"line\":2")
+        assert r.contains("No commands or tools were run")
+    }
+}
+
+test "template literal backticks are repaired only when the result parses" {
+    provide { Qjs } {
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        defer Qjs.qjs_free(h)
+        let r = eval_js(h, "let s = `a ` b` c`; text(s);", 2000u32)?
+        let _ = dbg(r.clone())
+        assert r.contains("\"ok\":true")
+        assert r.contains("a ` b` c")
+        assert r.contains("\"repaired\":true")
+    }
+}
+
+test "valid template literals are untouched and not repaired" {
+    provide { Qjs } {
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        defer Qjs.qjs_free(h)
+        let r = eval_js(h, "let s = `plain template`; text(s);", 2000u32)?
+        assert r.contains("\"ok\":true")
+        assert r.contains("plain template")
+        assert !r.contains("repaired")
+    }
+}
+
+test "invalid scripts stay blocked with original error" {
+    provide { Qjs } {
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        defer Qjs.qjs_free(h)
+        let r = eval_js(h, "let s = `unterminated`; let y = ;", 2000u32)?
+        assert r.contains("\"ok\":false")
+        assert r.contains("\"line\":1")
+        assert !r.contains("repaired")
+    }
+}
+
+test "template interpolation markers are repaired when backticks alone do not parse" {
+    provide { Qjs } {
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        defer Qjs.qjs_free(h)
+        let r = eval_js(h, "let s = `echo $${FOO:-bar}`; text(s);", 2000u32)?
+        let _ = dbg(r.clone())
+        assert r.contains("\"ok\":true")
+        assert r.contains("echo $${FOO:-bar}")
+        assert r.contains("\"repaired\":true")
+    }
+}

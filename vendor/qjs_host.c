@@ -221,6 +221,165 @@ static void call_global0(QjsHost *h, const char *name) {
     JS_FreeValue(h->ctx, g);
 }
 
+// Wrap code in an async IIFE and compile only (no execution).
+static JSValue compile_wrapped(JSContext *ctx, const char *code, size_t code_len) {
+    const char *pre = "(async () => {\n";
+    const char *post = "\n})()";
+    size_t wlen = strlen(pre) + code_len + strlen(post) + 1;
+    char *wrapped = (char *)malloc(wlen);
+    if (!wrapped) return JS_EXCEPTION;
+    memcpy(wrapped, pre, strlen(pre));
+    memcpy(wrapped + strlen(pre), code, code_len);
+    memcpy(wrapped + strlen(pre) + code_len, post, strlen(post) + 1);
+    JSValue compiled = JS_Eval(ctx, wrapped, wlen - 1, "<codemode>", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+    free(wrapped);
+    return compiled;
+}
+
+static int get_int_prop(JSContext *ctx, JSValueConst obj, const char *name, int *out) {
+    JSValue v = JS_GetPropertyStr(ctx, obj, name);
+    if (JS_IsException(v)) { JSValue e = JS_GetException(ctx); JS_FreeValue(ctx, e); return 0; }
+    int ok = 0;
+    if (!JS_IsUndefined(v) && !JS_IsNull(v)) {
+        int32_t n = 0;
+        if (JS_ToInt32(ctx, &n, v) == 0) { *out = (int)n; ok = 1; }
+        else { JSValue e = JS_GetException(ctx); JS_FreeValue(ctx, e); }
+    }
+    JS_FreeValue(ctx, v);
+    return ok;
+}
+
+static void get_line_text(const char *code, size_t len, int line, char *out, size_t cap) {
+    if (cap == 0) return;
+    out[0] = 0;
+    if (line < 1) line = 1;
+    size_t i = 0; int cur = 1;
+    while (i < len && cur < line) { if (code[i] == '\n') cur++; i++; }
+    size_t start = i;
+    while (i < len && code[i] != '\n') i++;
+    size_t end = i;
+    if (end > start && code[end - 1] == '\r') end--;
+    size_t n = end - start;
+    if (n >= cap) n = cap - 1;
+    memcpy(out, code + start, n);
+    out[n] = 0;
+}
+
+static int backtick_escaped(const char *code, size_t i) {
+    size_t j = i; int slashes = 0;
+    while (j > 0 && code[j - 1] == '\\') { slashes++; j--; }
+    return (slashes % 2) != 0;
+}
+
+// Escape inner unescaped backticks of one candidate template literal span
+// (positions pos[a]..pos[b]); optionally also escape interpolation markers.
+// Returns a malloc'd repaired source only if the whole result compiles.
+static char *try_repair_template_literal(JSContext *ctx, const char *code, size_t len, int escape_interpolations) {
+    size_t pos[97];
+    int npos = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (code[i] == '`' && !backtick_escaped(code, i)) {
+            if (npos >= 96) return NULL;
+            pos[npos++] = i;
+        }
+    }
+    int min_gap = escape_interpolations ? 1 : 2;
+    if (npos < min_gap + 1) return NULL;
+    int attempts = 0;
+    for (int a = 0; a < npos - min_gap; a++) {
+        for (int b = npos - 1; b >= a + min_gap; b--) {
+            if (++attempts > 2000) return NULL;
+            size_t start = pos[a], end = pos[b];
+            size_t cap = len * 2 + 64;
+            char *cand = (char *)malloc(cap);
+            if (!cand) return NULL;
+            size_t w = 0;
+            memcpy(cand, code, start + 1); w = start + 1;
+            size_t last = start + 1;
+            for (int k = a + 1; k < b; k++) {
+                size_t pk = pos[k];
+                memcpy(cand + w, code + last, pk - last); w += pk - last;
+                cand[w++] = '\\'; cand[w++] = '`';
+                last = pk + 1;
+            }
+            memcpy(cand + w, code + last, end - last); w += end - last;
+            size_t tail_start = w;
+            memcpy(cand + w, code + end, len - end); w += len - end;
+            cand[w] = 0;
+            if (escape_interpolations) {
+                char *out2 = (char *)malloc(w * 2 + 64);
+                if (!out2) { free(cand); return NULL; }
+                size_t w2 = 0;
+                for (size_t i = 0; i < w; i++) {
+                    char c = cand[i];
+                    if (i >= start + 1 && i < tail_start && c == '$' && i + 1 < tail_start && cand[i + 1] == '{' && !backtick_escaped(cand, i)) {
+                        out2[w2++] = '\\';
+                    }
+                    out2[w2++] = c;
+                }
+                out2[w2] = 0;
+                free(cand);
+                cand = out2; w = w2;
+            }
+            JSValue c = compile_wrapped(ctx, cand, w);
+            if (!JS_IsException(c)) {
+                JS_FreeValue(ctx, c);
+                return cand;
+            }
+            JSValue e = JS_GetException(ctx); JS_FreeValue(ctx, e);
+            free(cand);
+        }
+    }
+    return NULL;
+}
+
+// Conservative repair: escape inner backticks first; if that does not parse,
+// also escape interpolation markers inside the candidate template literal.
+// A script is changed only when the whole result parses; valid scripts are never touched.
+static char *try_repair_template_backticks(JSContext *ctx, const char *code, size_t len) {
+    char *r = try_repair_template_literal(ctx, code, len, 0);
+    if (r) return r;
+    return try_repair_template_literal(ctx, code, len, 1);
+}
+
+static void append_syntax_error_json(QjsHost *dst, JSContext *ctx, JSValueConst exc, const char *code, size_t code_len) {
+    const char *raw = JS_ToCString(ctx, exc);
+    const char *msg = raw ? raw : "syntax error";
+    int line = 0, col = 0;
+    int has_line = get_int_prop(ctx, exc, "lineNumber", &line);
+    int has_col = get_int_prop(ctx, exc, "columnNumber", &col);
+    int total = 1;
+    for (size_t i = 0; i < code_len; i++) if (code[i] == '\n') total++;
+    int user_line = 1;
+    if (has_line && line > 1) user_line = line - 1;
+    if (user_line > total) user_line = total;
+    if (user_line < 1) user_line = 1;
+    if (!has_col || col < 1) col = 1;
+    char linetext[512];
+    get_line_text(code, code_len, user_line, linetext, sizeof linetext);
+    int hint = 0;
+    if (strchr(code, '`') != NULL) {
+        if (strstr(msg, "unexpected end") || strstr(msg, "unterminated") || strstr(msg, "unexpected token") || strstr(msg, "expecting") || strstr(msg, "Unexpected") || strstr(msg, "invalid")) hint = 1;
+    }
+    char composed[2048];
+    if (has_line) {
+        snprintf(composed, sizeof composed, "%s at line %d, column %d\nSource: %s\nNo commands or tools were run. Fix that line and retry.", msg, user_line, col, linetext);
+    } else {
+        snprintf(composed, sizeof composed, "%s\nNo commands or tools were run. Fix that line and retry.", msg);
+    }
+    out_append(dst, "{\"ok\":false,\"error\":", 21);
+    json_escape(dst, composed, strlen(composed));
+    char extra[128];
+    snprintf(extra, sizeof extra, ",\"line\":%d,\"column\":%d,\"source\":", user_line, col);
+    out_append(dst, extra, strlen(extra));
+    json_escape(dst, linetext, strlen(linetext));
+    if (hint) {
+        const char *h = ",\"hint\":\"Likely cause: an unescaped template-string backtick or ${} inside embedded Markdown/Python/code. Escape literal backticks as \\\\` and interpolation as \\\\${}, or pass the content through tools.write/tools.edit without a template literal.\"";
+        out_append(dst, h, strlen(h));
+    }
+    if (raw) JS_FreeCString(ctx, raw);
+}
+
 // Evaluate code; writes a JSON object {"ok":bool,"output":str,"error":str} into out.
 // Returns bytes written (excluding NUL) or -1 on internal error.
 int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout_ms,
@@ -231,39 +390,39 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
     calls_reset(h);
     h->deadline_ms = timeout_ms ? now_ms() + (int64_t)timeout_ms : 0;
 
-    // Wrap in async IIFE so top-level await works.
-    const char *pre = "(async () => {\n";
-    const char *post = "\n})()";
-    size_t wlen = strlen(pre) + code_len + strlen(post) + 1;
-    char *wrapped = (char *)malloc(wlen);
-    if (!wrapped) return -1;
-    memcpy(wrapped, pre, strlen(pre));
-    memcpy(wrapped + strlen(pre), code, code_len);
-    memcpy(wrapped + strlen(pre) + code_len, post, strlen(post) + 1);
-
-    // Syntax preflight: compile only.
-    JSValue compiled = JS_Eval(h->ctx, wrapped, wlen - 1, "<codemode>", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+    // Syntax preflight: compile only; on failure try a conservative template-literal repair.
+    JSValue compiled = compile_wrapped(h->ctx, code, code_len);
+    int repaired = 0;
     if (JS_IsException(compiled)) {
-        JSValue exc = JS_GetException(h->ctx);
-        const char *msg = JS_ToCString(h->ctx, exc);
-        QjsHost tmp = {0};
-        out_append(&tmp, "{\"ok\":false,\"error\":", 21);
-        json_escape(&tmp, msg ? msg : "syntax error", msg ? strlen(msg) : 13);
-        append_calls(&tmp, h);
-        out_append(&tmp, "}", 1);
-        call_global0(h, "__store_discard");
-        if (msg) JS_FreeCString(h->ctx, msg);
-        JS_FreeValue(h->ctx, exc);
-        JS_FreeValue(h->ctx, compiled);
-        free(wrapped);
-        int32_t n = (int32_t)tmp.out_len;
-        if ((size_t)n + 1 > out_cap) { free(tmp.out); return -1; }
-        memcpy(out, tmp.out, (size_t)n + 1);
-        free(tmp.out);
-        return n;
+        JSValue orig_exc = JS_GetException(h->ctx);
+        char *fixed = try_repair_template_backticks(h->ctx, code, code_len);
+        if (fixed) {
+            JSValue c2 = compile_wrapped(h->ctx, fixed, strlen(fixed));
+            if (!JS_IsException(c2)) {
+                JS_FreeValue(h->ctx, orig_exc);
+                compiled = c2;
+                repaired = 1;
+            } else {
+                JSValue e2 = JS_GetException(h->ctx);
+                JS_FreeValue(h->ctx, e2);
+            }
+            free(fixed);
+        }
+        if (!repaired) {
+            QjsHost tmp = {0};
+            append_syntax_error_json(&tmp, h->ctx, orig_exc, code, code_len);
+            append_calls(&tmp, h);
+            out_append(&tmp, "}", 1);
+            call_global0(h, "__store_discard");
+            JS_FreeValue(h->ctx, orig_exc);
+            int32_t n = (int32_t)tmp.out_len;
+            if ((size_t)n + 1 > out_cap) { free(tmp.out); return -1; }
+            memcpy(out, tmp.out, (size_t)n + 1);
+            free(tmp.out);
+            return n;
+        }
     }
     JSValue val = JS_EvalFunction(h->ctx, compiled);
-    free(wrapped);
     if (JS_IsException(val)) {
         JSValue exc = JS_GetException(h->ctx);
         const char *msg = JS_ToCString(h->ctx, exc);
@@ -314,6 +473,7 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
         call_global0(h, "__store_commit");
         out_append(&tmp, "{\"ok\":true,\"output\":", 20);
         json_escape(&tmp, h->out ? h->out : "", h->out_len);
+        if (repaired) out_append(&tmp, ",\"repaired\":true", 16);
         append_calls(&tmp, h);
         out_append(&tmp, "}", 1);
     }
