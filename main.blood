@@ -1,13 +1,124 @@
 namespace sweetest
 
-pub fn greet() -> str {
-    "hello from blood_spike\n"
+@repr(transparent)
+pub struct QjsHandle {
+    priv raw: u64
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
+extern service Qjs {
+    fn qjs_new(mem_bytes: u64, stack_bytes: u64) -> Option<QjsHandle> = "qjs_new"
+    fn qjs_free(h: QjsHandle) = "qjs_free"
+    fn qjs_eval(h: QjsHandle, code: [u8], timeout_ms: u32, mut out: [u8]) -> i32 = "qjs_eval"
 }
 
-test "greets" {
-    assert greet() == "hello from blood_spike\n"
+fn json_escape(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(34u8)
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 34u8 {
+            b.push_str("\\\"")
+        } else if c == 92u8 {
+            b.push_str("\\\\")
+        } else if c == 10u8 {
+            b.push_str("\\n")
+        } else if c == 13u8 {
+            b.push_str("\\r")
+        } else if c == 9u8 {
+            b.push_str("\\t")
+        } else if c < 32u8 {
+            b.push_str(" ")
+        } else {
+            b.push_byte(c)
+        }
+    }
+    b.push_byte(34u8)
+    b.to_str() ?? "\"\""
+}
+
+fn extract_string(json: str, key: str) -> Option<str> {
+    let pat = "\"${key}\":\""
+    let start = json.find(pat) ?? return .None
+    let from = start + pat.len()
+    let rest = json[from..json.len()]
+    let end = rest.find("\"") ?? return .None
+    .Some(rest[0..end].clone())
+}
+
+// The single entry the QuickJS host calls for every tools.* invocation.
+@export("blood_tool_call")
+pub fn blood_tool_call(name: [u8], args: [u8], mut out: [u8]) -> i32 {
+    provide { std.sys.Host } {
+        let n = std.text.from_utf8_slice(name) ?? return -1
+        let a = std.text.from_utf8_slice(args) ?? return -1
+        let body = if n == "bash" {
+            let cmd = extract_string(a, "command") ?? ""
+            let c = std.sys.command("/bin/sh")
+            std.sys.arg(mut c, "-c")
+            std.sys.arg(mut c, cmd)
+            let fallback = std.sys.Output { status: std.sys.Exit.Code { code: 127u8 }, stdout: "", stderr: "spawn failed", timed_out: false, elapsed_ms: 0 }
+            let o = std.sys.Process.run_status(c) ?? fallback
+            let code = match o.status {
+                std.sys.Exit.Code { code } => code.to_u64(),
+                _ => 255u64,
+            }
+            let combined = "${o.stdout}${o.stderr}"
+            let js = json_escape(combined)
+            let cs = std.text.show(code)
+            "{\"output\":${js},\"exit_code\":${cs}}"
+        } else {
+            "{\"output\":\"unknown tool: ${n}\"}"
+        }
+        let bytes = std.bytes.of_str(body)
+        let len = bytes.len()
+        if len + 1 > out.len() {
+            return -1
+        }
+        let i = 0u64
+        while i < len {
+            out[i] = bytes.byte(i)
+            i += 1
+        }
+        out[len] = 0u8
+        len.to_i32()
+    }
+}
+
+pub fn eval_js(h: QjsHandle, code: str, timeout_ms: u32) -> str needs { Qjs } fails { std.Malformed } {
+    let bytes = std.bytes.of_str(code)
+    let out = Vec.filled<u8>(65536, 0u8)
+    let n = Qjs.qjs_eval(h, bytes.view_of(), timeout_ms, mut out.items.slice_mut(0, 65536))
+    if n < 0 {
+        return "{\"ok\":false,\"error\":\"qjs_eval buffer too small or failed\"}"
+    }
+    let len = n.to_u64()
+    std.text.from_utf8_slice(out.view_of()[0..len])?
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    provide { Qjs } {
+        let h = Qjs.qjs_new(64 * 1024 * 1024, 512 * 1024) ?? return
+        defer Qjs.qjs_free(h)
+        let r = eval_js(h, "text(\"hello from quickjs: \" + (1 + 2));", 5000)?
+        std.sys.Stdio.write_out(r)?
+    }
+}
+
+test "eval simple js" {
+    provide { Qjs } {
+        let h = Qjs.qjs_new(64 * 1024 * 1024, 512 * 1024) ?? return
+        defer Qjs.qjs_free(h)
+        let r = eval_js(h, "text(\"hello \" + (1 + 2));", 5000)?
+        assert r.contains("hello 3")
+    }
+}
+
+test "codemode calls tools.bash" {
+    provide { Qjs } {
+        let h = Qjs.qjs_new(64 * 1024 * 1024, 512 * 1024) ?? return
+        defer Qjs.qjs_free(h)
+        let r = eval_js(h, "const r = await tools.bash({command: \"echo hi-from-blood\"}); text(r.output.trim() + \" code=\" + r.exit_code);", 5000)?
+        assert r.contains("hi-from-blood")
+        assert r.contains("code=0")
+    }
 }

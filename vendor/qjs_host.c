@@ -6,9 +6,9 @@
 #include <stdint.h>
 #include <time.h>
 
-extern int32_t blood_tool_call(const char *name, uint32_t name_len,
-                               const char *args, uint32_t args_len,
-                               char *out, uint32_t out_cap);
+extern int32_t blood_tool_call(const char *name, size_t name_len,
+                               const char *args, size_t args_len,
+                               char *out, size_t out_cap);
 
 typedef struct {
     JSRuntime *rt;
@@ -65,7 +65,7 @@ static JSValue js_call_tool(JSContext *ctx, JSValueConst this_val, int argc, JSV
     if (!args) { JS_FreeCString(ctx, name); return JS_EXCEPTION; }
     char *buf = (char *)malloc(1 << 20);
     if (!buf) { JS_FreeCString(ctx, name); JS_FreeCString(ctx, args); return JS_ThrowOutOfMemory(ctx); }
-    int32_t n = blood_tool_call(name, (uint32_t)strlen(name), args, (uint32_t)strlen(args), buf, 1 << 20);
+    int32_t n = blood_tool_call(name, strlen(name), args, strlen(args), buf, 1 << 20);
     JS_FreeCString(ctx, name);
     JS_FreeCString(ctx, args);
     if (n < 0) { free(buf); return JS_ThrowInternalError(ctx, "tool bridge failed"); }
@@ -124,8 +124,8 @@ static void json_escape(QjsHost *dst, const char *s, size_t n) {
 
 // Evaluate code; writes a JSON object {"ok":bool,"output":str,"error":str} into out.
 // Returns bytes written (excluding NUL) or -1 on internal error.
-int32_t qjs_eval(QjsHost *h, const char *code, uint32_t code_len, uint32_t timeout_ms,
-                 char *out, uint32_t out_cap) {
+int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout_ms,
+                 char *out, size_t out_cap) {
     h->out_len = 0;
     if (h->out) h->out[0] = 0;
     h->timed_out = 0;
@@ -155,7 +155,7 @@ int32_t qjs_eval(QjsHost *h, const char *code, uint32_t code_len, uint32_t timeo
         JS_FreeValue(h->ctx, compiled);
         free(wrapped);
         int32_t n = (int32_t)tmp.out_len;
-        if ((uint32_t)n + 1 > out_cap) { free(tmp.out); return -1; }
+        if ((size_t)n + 1 > out_cap) { free(tmp.out); return -1; }
         memcpy(out, tmp.out, (size_t)n + 1);
         free(tmp.out);
         return n;
@@ -172,7 +172,7 @@ int32_t qjs_eval(QjsHost *h, const char *code, uint32_t code_len, uint32_t timeo
         if (msg) JS_FreeCString(h->ctx, msg);
         JS_FreeValue(h->ctx, exc);
         int32_t n = (int32_t)tmp.out_len;
-        if ((uint32_t)n + 1 > out_cap) { free(tmp.out); return -1; }
+        if ((size_t)n + 1 > out_cap) { free(tmp.out); return -1; }
         memcpy(out, tmp.out, (size_t)n + 1);
         free(tmp.out);
         return n;
@@ -185,7 +185,7 @@ int32_t qjs_eval(QjsHost *h, const char *code, uint32_t code_len, uint32_t timeo
         QjsHost tmp = {0};
         out_append(&tmp, "{\"ok\":false,\"error\":\"timed out\"}", 30);
         int32_t n = (int32_t)tmp.out_len;
-        if ((uint32_t)n + 1 > out_cap) { free(tmp.out); JS_FreeValue(h->ctx, val); return -1; }
+        if ((size_t)n + 1 > out_cap) { free(tmp.out); JS_FreeValue(h->ctx, val); return -1; }
         memcpy(out, tmp.out, (size_t)n + 1);
         free(tmp.out);
         JS_FreeValue(h->ctx, val);
@@ -208,7 +208,7 @@ int32_t qjs_eval(QjsHost *h, const char *code, uint32_t code_len, uint32_t timeo
     }
     JS_FreeValue(h->ctx, val);
     int32_t n = (int32_t)tmp.out_len;
-    if ((uint32_t)n + 1 > out_cap) { free(tmp.out); return -1; }
+    if ((size_t)n + 1 > out_cap) { free(tmp.out); return -1; }
     memcpy(out, tmp.out, (size_t)n + 1);
     free(tmp.out);
     return n;
