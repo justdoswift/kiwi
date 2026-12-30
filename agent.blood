@@ -200,7 +200,10 @@ pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs 
             break
         }
         let calls = ""
+        let call_i = 0u64
         for tc in r.tool_calls {
+            if call_i > 0u64 { std.text.push(mut calls, ",") }
+            call_i += 1u64
             let cid = json_escape(tc.id.clone())
             let cname = json_escape(tc.name.clone())
             let cargs = json_escape(tc.arguments.clone())
