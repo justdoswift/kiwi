@@ -1,0 +1,201 @@
+namespace sweetest
+
+priv fn arg_str(args: str, key: str) -> Option<str> {
+    let bytes = std.bytes.of_str(args)
+    let c = std.json.Cursor.new(bytes)
+    let r: Option<str> = try { c.opt_str(key)? } catch { std.json.Bad { .. } => Option.None }
+    r
+}
+
+priv fn arg_u64(args: str, key: str) -> Option<u64> {
+    let bytes = std.bytes.of_str(args)
+    let c = std.json.Cursor.new(bytes)
+    let r: Option<u64> = try { c.opt_u64(key)? } catch { std.json.Bad { .. } => Option.None }
+    r
+}
+
+priv fn err_json(msg: str) -> str {
+    let m = json_escape(msg)
+    "{\"output\":${m},\"is_error\":true}"
+}
+
+/// Head 1/3 + tail 2/3 when output exceeds `max_len` characters.
+pub fn clip_middle(move s: str, max_len: u64) -> str {
+    if s.len() <= max_len { return s }
+    let head = max_len / 3u64
+    let tail = max_len - head
+    let a = s[0..std.text.floor_char_boundary(s, head)]
+    let b = s[std.text.floor_char_boundary(s, s.len() - tail)..s.len()]
+    let omitted = std.text.show(s.len() - max_len)
+    "${a}\n... [${omitted} chars omitted] ...\n${b}"
+}
+
+pub fn tool_bash(args: str) -> str needs { std.sys.Process } {
+    let command = arg_str(args, "command") ?? ""
+    if command.len() == 0u64 { return err_json("bash: missing command") }
+    let timeout_ms = arg_u64(args, "timeout_ms") ?? 120000u64
+    let c = std.sys.command("/bin/sh")
+    std.sys.arg(mut c, "-c")
+    std.sys.arg(mut c, command)
+    std.sys.timeout(mut c, timeout_ms * 1000000u64)
+    let fallback = std.sys.Output { status: std.sys.Exit.Code { code: 127u8 }, stdout: "", stderr: "spawn failed", timed_out: false, elapsed_ms: 0 }
+    let o = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { kind, .. } => std.sys.Output { status: std.sys.Exit.Code { code: 124u8 }, stdout: "", stderr: "${kind.message()}", timed_out: kind is .TimedOut, elapsed_ms: 0 } }
+    let code = match o.status {
+        std.sys.Exit.Code { code } => code.to_u64(),
+        std.sys.Exit.Signal { number } => 128u64 + number.to_u64(),
+        _ => 255u64,
+    }
+    let combined = "${o.stdout}${o.stderr}"
+    let clipped = clip_middle(combined, 30000u64)
+    let js = json_escape(clipped)
+    let cs = std.text.show(code)
+    let ts = if o.timed_out { "true" } else { "false" }
+    "{\"output\":${js},\"exit_code\":${cs},\"timed_out\":${ts}}"
+}
+
+pub fn tool_read(args: str) -> str needs { std.sys.Fs } {
+    let path = arg_str(args, "path") ?? ""
+    if path.len() == 0u64 { return err_json("read: missing path") }
+    let offset = arg_u64(args, "offset") ?? 0u64
+    let limit = arg_u64(args, "limit") ?? 2000u64
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { kind, .. } => return err_json("read: ${path}: ${kind.message()}"), _ => return err_json("read: ${path}: not valid utf-8") }
+    let lines = std.text.lines(text)
+    let total = lines.len()
+    let out = ""
+    let i = offset
+    let count = 0u64
+    while i < total && count < limit {
+        std.text.push(mut out, lines[i])
+        std.text.push(mut out, "\n")
+        i += 1u64
+        count += 1u64
+    }
+    let js = json_escape(out)
+    let ts = std.text.show(total)
+    let os = std.text.show(offset)
+    let more = if i < total { "true" } else { "false" }
+    "{\"output\":${js},\"total_lines\":${ts},\"offset\":${os},\"has_more\":${more}}"
+}
+
+pub fn tool_write(args: str) -> str needs { std.sys.Fs } {
+    let path = arg_str(args, "path") ?? ""
+    if path.len() == 0u64 { return err_json("write: missing path") }
+    let content = arg_str(args, "content") ?? ""
+    let bytes = std.bytes.of_str(content)
+    let n = bytes.len()
+    let ok = try { std.sys.Fs.write(path, bytes)?; true } catch { _ => false }
+    if !ok {
+        let parent = parent_dir(path)
+        if parent.len() > 0u64 {
+            let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { _ => false }
+            let ok2 = try { std.sys.Fs.write(path, std.bytes.of_str(content))?; true } catch { _ => false }
+            if !ok2 { return err_json("write: failed to write ${path}") }
+            let ns = std.text.show(n)
+            return "{\"output\":\"wrote ${ns} bytes to ${path}\"}"
+        }
+        return err_json("write: failed to write ${path}")
+    }
+    let ns = std.text.show(n)
+    "{\"output\":\"wrote ${ns} bytes to ${path}\"}"
+}
+
+priv fn parent_dir(path: str) -> str {
+    let end = path.len()
+    let i = end
+    while i > 0u64 {
+        i -= 1u64
+        if path.byte(i) == 47u8 { return path[0..i] }
+    }
+    ""
+}
+
+pub fn tool_edit(args: str) -> str needs { std.sys.Fs } {
+    let path = arg_str(args, "path") ?? ""
+    let old = arg_str(args, "old") ?? ""
+    let new = arg_str(args, "new") ?? ""
+    if path.len() == 0u64 { return err_json("edit: missing path") }
+    if old.len() == 0u64 { return err_json("edit: missing old string") }
+    let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { kind, .. } => return err_json("edit: ${path}: ${kind.message()}"), _ => return err_json("edit: ${path}: not valid utf-8") }
+    let count = 0u64
+    let from = 0u64
+    let scanning = true
+    while scanning {
+        let hit = try { text.find_from(old, from)? } catch { NotFound { .. } => break }
+        count += 1u64
+        from = hit + old.len()
+        if from > text.len() { scanning = false }
+    }
+    if count == 0u64 { return err_json("edit: old string not found in ${path}") }
+    if count > 1u64 { return err_json("edit: old string occurs ${std.text.show(count)} times in ${path}; make it unique") }
+    let updated = std.text.replace(text, old, new)
+    let ok = try { std.sys.Fs.write(path, std.bytes.of_str(updated))?; true } catch { _ => false }
+    if !ok { return err_json("edit: failed to write ${path}") }
+    "{\"output\":\"edited ${path}\"}"
+}
+
+pub fn tool_search(args: str) -> str needs { std.sys.Fs } {
+    let pattern = arg_str(args, "pattern") ?? ""
+    if pattern.len() == 0u64 { return err_json("search: missing pattern") }
+    let root = arg_str(args, "path") ?? "."
+    let max_hits = arg_u64(args, "max_hits") ?? 200u64
+    let out = ""
+    let hits = 0u64
+    let dirs: Vec<str> = []
+    let root_is_file = try { std.sys.Fs.stat(root)?.kind is .File } catch { _ => false }
+    if root_is_file {
+        let text = try { std.sys.Fs.read_text(root)? } catch { _ => return err_json("search: cannot read ${root}") }
+        let lines = std.text.lines(text)
+        let ln = 0u64
+        for line in lines {
+            ln += 1u64
+            if line.contains(pattern) {
+                let lns = std.text.show(ln)
+                std.text.push(mut out, "${root}:${lns}: ${line}\n")
+                hits += 1u64
+                if hits >= max_hits { break }
+            }
+        }
+        let js0 = json_escape(clip_middle(out, 30000u64))
+        let hs0 = std.text.show(hits)
+        return "{\"output\":${js0},\"hits\":${hs0}}"
+    }
+    dirs.push(root)
+    let more = true
+    while dirs.len() > 0u64 && hits < max_hits && more {
+        let dir = dirs.pop() ?? break
+        let entries = try { std.sys.Fs.list(dir)? } catch { _ => { let e: Vec<std.sys.DirEntry> = []; e } }
+        for e in entries {
+            if e.name == ".git" || e.name == "node_modules" || e.name == "target" || e.name == "build" { continue }
+            let full = if dir == "." { e.name.clone() } else { "${dir}/${e.name}" }
+            if e.kind is .Dir {
+                if !e.hidden { dirs.push(full) }
+            } else if e.kind is .File {
+                if e.hidden { continue }
+                let text = try { std.sys.Fs.read_text(full)? } catch { _ => continue }
+                let lines = std.text.lines(text)
+                let ln = 0u64
+                for line in lines {
+                    ln += 1u64
+                    if line.contains(pattern) {
+                        let lns = std.text.show(ln)
+                        std.text.push(mut out, "${full}:${lns}: ${line}\n")
+                        hits += 1u64
+                        if hits >= max_hits { break }
+                    }
+                }
+            }
+        }
+    }
+    let js = json_escape(clip_middle(out, 30000u64))
+    let hs = std.text.show(hits)
+    "{\"output\":${js},\"hits\":${hs}}"
+}
+
+pub fn tool_dispatch(name: str, args: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    if name == "bash" { return tool_bash(args) }
+    if name == "read" { return tool_read(args) }
+    if name == "write" { return tool_write(args) }
+    if name == "edit" { return tool_edit(args) }
+    if name == "search" { return tool_search(args) }
+    err_json("unknown tool: ${name}")
+}

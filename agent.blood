@@ -1,0 +1,68 @@
+namespace sweetest
+
+pub fn codemode_tool_json() -> str {
+    r#"{"type":"function","function":{"name":"codemode","description":"Run JavaScript (async) in a sandboxed QuickJS runtime. Use text(...) to print output. Inside the script you can await tools.bash({command, timeout_ms?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}), tools.search({pattern, path?, max_hits?}). Each returns a JSON object. Do many tool calls in one script to save round trips.","parameters":{"type":"object","properties":{"code":{"type":"string","description":"JavaScript source to execute. Use await tools.X(...) for tools and text(...) to produce output."}},"required":["code"]}}}"#
+}
+
+pub fn system_prompt() -> str {
+    "You are Sweetest, a minimal coding agent running in a terminal. You have one tool: codemode (JavaScript in a QuickJS sandbox). Inside it, call await tools.bash/read/write/edit/search. Do as much as possible per codemode call: combine independent reads, searches and shell commands in one script, loop over files, parse JSON in JS instead of shelling out. Use text(...) to report results. Keep going until the task is done, then reply with a short summary."
+}
+
+pub fn build_request_body(cfg: LlmConfig, messages_json: str, tools_json: str) -> str {
+    let m = json_escape(cfg.model)
+    let mt = std.text.show(cfg.max_tokens)
+    "{\"model\":${m},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":${mt},\"messages\":[${messages_json}],\"tools\":[${tools_json}]}"
+}
+
+pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs { http.Client, Qjs, std.sys.Stdio } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
+    let msgs: Vec<str> = []
+    let sys = json_escape(system_prompt())
+    msgs.push("{\"role\":\"system\",\"content\":${sys}}")
+    let up = json_escape(user_prompt)
+    msgs.push("{\"role\":\"user\",\"content\":${up}}")
+    let tools_json = codemode_tool_json()
+    let h = Qjs.qjs_new(64u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return "error: qjs_new failed"
+    defer Qjs.qjs_free(h)
+    let turn = 0u64
+    let final = ""
+    while turn < max_turns {
+        turn += 1u64
+        let joined = std.text.join(msgs, ",")
+        let body = build_request_body(cfg, joined, tools_json)
+        let r = chat_stream(cfg, body, |d: str| -> bool { d.len() >= 0u64 })?
+        if r.status != 200u16 {
+            return "error: HTTP ${std.text.show(r.status)}: ${clip_middle(r.error.clone(), 2000u64)}"
+        }
+        if r.tool_calls.len() == 0u64 {
+            final = r.content.clone()
+            break
+        }
+        let calls = ""
+        for tc in r.tool_calls {
+            let cid = json_escape(tc.id.clone())
+            let cname = json_escape(tc.name.clone())
+            let cargs = json_escape(tc.arguments.clone())
+            std.text.push(mut calls, "{\"id\":${cid},\"type\":\"function\",\"function\":{\"name\":${cname},\"arguments\":${cargs}}}")
+        }
+        let ac = json_escape(r.content.clone())
+        let asst = if r.content.len() > 0u64 {
+            "{\"role\":\"assistant\",\"content\":${ac},\"tool_calls\":[${calls}]}"
+        } else {
+            "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[${calls}]}"
+        }
+        msgs.push(asst)
+        for tc in r.tool_calls {
+            let code = arg_str(tc.arguments.clone(), "code") ?? ""
+            let out = if tc.name == "codemode" {
+                eval_js(h, code, 600000u32)?
+            } else {
+                "{\"ok\":false,\"error\":\"unknown tool\"}"
+            }
+            let clipped = clip_middle(out, 60000u64)
+            let oc = json_escape(clipped)
+            let cid = json_escape(tc.id.clone())
+            msgs.push("{\"role\":\"tool\",\"tool_call_id\":${cid},\"content\":${oc}}")
+        }
+    }
+    final
+}

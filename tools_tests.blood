@@ -1,0 +1,34 @@
+namespace sweetest
+
+test "bash tool runs command and reports exit code" {
+    provide { std.sys.Host } {
+        let r = tool_dispatch("bash", r#"{"command":"echo hi-from-bash; exit 3"}"#)
+        assert r.contains("hi-from-bash")
+        assert r.contains("\"exit_code\":3")
+        let r2 = tool_dispatch("bash", r#"{"command":"echo timeout-test; sleep 5","timeout_ms":300}"#)
+        assert r2.contains("\"timed_out\":true")
+    }
+}
+
+test "read write edit search tools work on a temp dir" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("sweetest")?
+        defer std.test.TempDir.close_quiet(move t)
+        let f = std.test.TempDir.join(t, "a.txt")?
+        let p = json_escape(f)
+        let w = tool_dispatch("write", "{\"path\":${p},\"content\":\"alpha\\nbeta\\ngamma\\n\"}")
+        assert w.contains("wrote")
+        let r = tool_dispatch("read", "{\"path\":${p}}")
+        assert r.contains("beta")
+        assert r.contains("\"total_lines\":3")
+        let e = tool_dispatch("edit", "{\"path\":${p},\"old\":\"beta\",\"new\":\"BETA\"}")
+        assert e.contains("edited")
+        let r2 = tool_dispatch("read", "{\"path\":${p}}")
+        assert r2.contains("BETA")
+        assert !r2.contains("beta")
+        let e2 = tool_dispatch("edit", "{\"path\":${p},\"old\":\"zzz\",\"new\":\"x\"}")
+        assert e2.contains("not found")
+        let s = tool_dispatch("search", "{\"pattern\":\"BETA\",\"path\":${p}}")
+        assert s.contains("a.txt:2: BETA")
+    }
+}

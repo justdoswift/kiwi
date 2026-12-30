@@ -36,39 +36,13 @@ fn json_escape(s: str) -> str {
     b.to_str() ?? "\"\""
 }
 
-fn extract_string(json: str, key: str) -> Option<str> {
-    let pat = "\"${key}\":\""
-    let start = json.find(pat) ?? return .None
-    let from = start + pat.len()
-    let rest = json[from..json.len()]
-    let end = rest.find("\"") ?? return .None
-    .Some(rest[0..end].clone())
-}
-
 // The single entry the QuickJS host calls for every tools.* invocation.
 @export("blood_tool_call")
 pub fn blood_tool_call(name: [u8], args: [u8], mut out: [u8]) -> i32 {
     provide { std.sys.Host } {
         let n = std.text.from_utf8_slice(name) ?? return -1
         let a = std.text.from_utf8_slice(args) ?? return -1
-        let body = if n == "bash" {
-            let cmd = extract_string(a, "command") ?? ""
-            let c = std.sys.command("/bin/sh")
-            std.sys.arg(mut c, "-c")
-            std.sys.arg(mut c, cmd)
-            let fallback = std.sys.Output { status: std.sys.Exit.Code { code: 127u8 }, stdout: "", stderr: "spawn failed", timed_out: false, elapsed_ms: 0 }
-            let o = std.sys.Process.run_status(c) ?? fallback
-            let code = match o.status {
-                std.sys.Exit.Code { code } => code.to_u64(),
-                _ => 255u64,
-            }
-            let combined = "${o.stdout}${o.stderr}"
-            let js = json_escape(combined)
-            let cs = std.text.show(code)
-            "{\"output\":${js},\"exit_code\":${cs}}"
-        } else {
-            "{\"output\":\"unknown tool: ${n}\"}"
-        }
+        let body = tool_dispatch(n, a)
         let bytes = std.bytes.of_str(body)
         let len = bytes.len()
         if len + 1 > out.len() {
@@ -106,6 +80,23 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.
                 std.sys.Stdio.write_out(out)?
             }
         }
+    } else if cmd == "agent" {
+        let prompt = if args.len() > 1u64 { args[1].clone() } else { "What is 2+2? Use codemode to compute it.".clone() }
+        let max_turns = if args.len() > 2u64 { std.num.parse_u64(args[2]) ?? 12u64 } else { 12u64 }
+        let cfg = LlmConfig {
+            base_url: env_or("SWEETEST_BASE_URL", "http://127.0.0.1:3425/v1"),
+            api_key: env_or("SWEETEST_API_KEY", "magpie"),
+            model: env_or("SWEETEST_MODEL", "openkodo/deepseek-v4.1-flash-1214"),
+            max_tokens: 8192u64,
+        }
+        provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+            provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
+                provide { Qjs } {
+                    let out = run_agent(cfg, prompt, max_turns)?
+                    std.sys.Stdio.write_out("${out}\n")?
+                }
+            }
+        }
     } else {
         provide { Qjs } {
             let h = Qjs.qjs_new(64 * 1024 * 1024, 512 * 1024) ?? return
@@ -132,5 +123,21 @@ test "codemode calls tools.bash" {
         let r = eval_js(h, "const r = await tools.bash({command: \"echo hi-from-blood\"}); text(r.output.trim() + \" code=\" + r.exit_code);", 5000)?
         assert r.contains("hi-from-blood")
         assert r.contains("code=0")
+    }
+}
+
+test "codemode bridge calls tools.write/read/edit/search" {
+    provide { std.sys.Host, Qjs } {
+        let t = std.test.TempDir.with_prefix("sweetest")?
+        defer std.test.TempDir.close_quiet(move t)
+        let f = std.test.TempDir.join(t, "b.txt")?
+        let p = json_escape(f)
+        let h = Qjs.qjs_new(64 * 1024 * 1024, 512 * 1024) ?? return
+        defer Qjs.qjs_free(h)
+        let code = "await tools.write({path: ${p}, content: \"one\\ntwo\\n\"}); await tools.edit({path: ${p}, old: \"two\", new: \"TWO\"}); const r = await tools.read({path: ${p}}); const s = await tools.search({pattern: \"TWO\", path: ${p}}); text(r.output.trim() + \"|\" + s.output.trim());"
+        let r = eval_js(h, code, 5000)?
+        assert r.contains("one")
+        assert r.contains("TWO")
+        assert r.contains("b.txt:2: TWO")
     }
 }
