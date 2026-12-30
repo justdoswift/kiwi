@@ -178,11 +178,28 @@ pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs 
         let joined = std.text.join(msgs, ",")
         let body = build_request_body(cfg, joined, tools_json.clone())
         trace_emit(mut tr, "turn_start", "\"turn\":${std.text.show(turn)},\"messages\":${std.text.show(msgs.len())},\"request_chars\":${std.text.show(body.len())}")
-        let r = chat_stream(cfg, body, |d: str| -> bool { d.len() >= 0u64 })?
+        let r = LlmReply {}
+        let attempt = 0u64
+        let got_reply = false
+        while attempt < 3u64 && !got_reply {
+            attempt += 1u64
+            r = chat_stream(cfg, body.clone(), |d: str| -> bool { d.len() >= 0u64 })?
+            if r.status == 200u16 && r.finish_reason.len() == 0u64 {
+                trace_emit(mut tr, "stream_retry", "\"turn\":${std.text.show(turn)},\"attempt\":${std.text.show(attempt)},\"reason\":\"empty finish_reason\"")
+                if attempt < 3u64 { std.time.sleep(std.time.millis(1000)) }
+                continue
+            }
+            got_reply = true
+        }
         total_request_ms += r.duration_ms
         total_prompt += r.prompt_tokens
         total_completion += r.completion_tokens
         trace_emit(mut tr, "request", "\"turn\":${std.text.show(turn)},\"duration_ms\":${std.text.show(r.duration_ms)},\"ttft_ms\":${std.text.show(r.ttft_ms)},\"status\":${std.text.show(r.status)},\"finish_reason\":${json_escape(r.finish_reason.clone())},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)},\"content_chars\":${std.text.show(r.content.len())},\"reasoning_chars\":${std.text.show(r.reasoning.len())},\"tool_calls\":${std.text.show(r.tool_calls.len())},\"error\":${json_escape(r.error.clone())}")
+        if r.status == 200u16 && r.finish_reason.len() == 0u64 {
+            error_msg = "stream interrupted (no finish_reason) after 3 attempts"
+            trace_emit(mut tr, "error", "\"where\":\"stream\",\"turn\":${std.text.show(turn)},\"reason\":\"no finish_reason\"")
+            break
+        }
         if r.status != 200u16 {
             error_msg = "HTTP ${std.text.show(r.status)}: ${clip_middle(r.error.clone(), 2000u64)}"
             trace_emit(mut tr, "error", "\"where\":\"request\",\"turn\":${std.text.show(turn)},\"status\":${std.text.show(r.status)},\"body\":${json_escape(clip_middle(r.error.clone(), 2000u64))}")
