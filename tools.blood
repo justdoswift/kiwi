@@ -117,6 +117,13 @@ priv fn is_search_command(command: str) -> bool {
     c.contains("grep -r") || c.contains("rg ") || c.starts_with("rg ") || c.contains("find ") || c.contains("git log -S") || c.contains("git grep") || c.contains("git log -G") || c.starts_with("fd ") || c.starts_with("tree ") || c.starts_with("du ")
 }
 
+priv fn is_sleep_poll(command: str) -> bool {
+    let t = std.text.trim(command.clone())
+    if !t.starts_with("sleep ") { return false }
+    if t.contains("while ") { return false }
+    true
+}
+
 priv fn is_network_command(command: str) -> bool {
     let c = command.clone()
     c.contains("curl ") || c.contains("wget ") || c.contains("git clone") || c.contains("git fetch") || c.contains("git pull") || c.contains("git push") || c.contains("npm install") || c.contains("npm i ") || c.contains("pip install") || c.contains("pip3 install") || c.contains("go install") || c.contains("go get") || c.contains("apt-get install") || c.contains("brew install") || c.contains("uv pip install") || c.contains("bun install") || c.contains("pnpm install")
@@ -191,6 +198,10 @@ pub fn tool_bash(args: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.
         if code == 137u64 { std.text.push(mut notes, "[exit code 137: likely out-of-memory or killed; reduce parallelism or run sequentially before retrying.]") } else { std.text.push(mut notes, "[exit code ${std.text.show(code)}]") }
     }
     if !o.timed_out && took_ms >= 30000u64 { std.text.push(mut notes, "[took ${std.text.show(took_ms / 1000u64)}s]") }
+    if is_sleep_poll(command.clone()) {
+        if notes.len() > 0u64 { std.text.push(mut notes, "\n") }
+        std.text.push(mut notes, "[sleep-poll tip: instead of sleeping in a separate turn, block in ONE bash call until the job finishes: while kill -0 PID 2>/dev/null; do sleep 2; done; tail -20 log  (with timeout_ms up to 300000), or check the log once when you actually need it.]")
+    }
     let text = if notes.len() > 0u64 { "${body}\n${notes}" } else { body.clone() }
     let cs = std.text.show(code)
     let ts = if o.timed_out { "true" } else { "false" }
