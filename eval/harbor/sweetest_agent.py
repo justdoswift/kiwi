@@ -37,7 +37,7 @@ REMOTE_OUT_DIR = PurePosixPath("/logs/agent/sweetest")
 class SweetestAgent(BaseAgent):
     """Sweetest: a minimal Blood coding agent with embedded QuickJS codemode."""
 
-    capabilities = AgentCapabilities(base_url=True)
+    capabilities = AgentCapabilities(base_url=True, reasoning_effort=True)
 
     @staticmethod
     @override
