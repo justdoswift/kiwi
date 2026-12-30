@@ -198,3 +198,24 @@ Job: `jobs-sweetest/sweetest-cargo-v6`, task `terminal-bench/cargo-flight-dispat
 - Phase breakdown: explore 6.6 + edit 2.8 + verify 2.4 (v4: 6.4/2.8/3.0; v5: 10.4/1.8/1.8; baseline: 6.2/2.4/1.4).
 - read now returns the file text as a string (with `[N more lines in file. Use offset=X to continue.]` when truncated); 0 nested tool errors across all 5 trials, model adapted (`text(t)` / split on string).
 - No turn reduction vs v4; remaining gap to baseline is ~1.8 turns, within noise at n=5 (Welch t=1.29).
+
+## FHT top-10 (sweetest 0.0.1 baseline) — 2026-12-30
+
+Job: `jobs-sweetest/sweetest-top10` (30 min total, 4 concurrent, -k 1). Binary: 0.0.1 (build/sweetest-linux-amd64, 2026-12-30 16:36). Model `magpie/openkodo/deepseek-v4.1-flash-1214`, `timeout_sec=1200`, `-e docker --override-storage-mb 32768`. Tasks = the fixed FHT-10 set used in Sweet's `fht-*-top10` jobs.
+
+| task | reward | passed | failed | turns | sec |
+|---|---|---|---|---|---|
+| adaptive-rejection-sampler | 1.0 | 9 | 0 | 8 | 574 |
+| batched-eval-parity | 1.0 | 5 | 0 | 40 | 784 |
+| bun-sourcemap-leak | 0.0 | 34 | 2 | 17 | 304 |
+| caffe-cifar-10 | 1.0 | 6 | 0 | 38 | 764 |
+| cancel-async-tasks | 1.0 | 6 | 0 | 6 | 190 |
+| cargo-flight-dispatch | 0.0 | 20 | 7 | 19 | 608 |
+| chess-best-move | 0.0 | 0 | 1 | 26 | 589 |
+| circuit-fibsqrt | 1.0 | 3 | 0 | 5 | 325 |
+| code-from-image | 1.0 | 2 | 0 | 40 | 777 |
+| constraints-scheduling | 1.0 | 3 | 0 | 3 | 153 |
+
+- **passed 7/10**; passed tasks mean turns 20.0 / 510s; all tasks mean turns 20.2 / 507s.
+- Two tasks hit the 40-turn cap and still passed (batched-eval-parity, code-from-image).
+- Failed: bun-sourcemap-leak (2 tests failed), cargo-flight-dispatch (7 failed), chess-best-move (1 failed).
