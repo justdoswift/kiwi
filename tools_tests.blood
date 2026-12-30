@@ -33,7 +33,7 @@ test "read write edit search tools work on a temp dir" {
         assert w.contains("Wrote")
         let r = tool_dispatch("read", "{\"path\":${p}}")
         assert r.contains("beta")
-        assert r.contains("\"total_lines\":3")
+        assert r.starts_with("\"alpha\\nbeta\\ngamma\\n\"")
         let e = tool_dispatch("edit", "{\"path\":${p},\"old\":\"beta\",\"new\":\"BETA\"}")
         assert e.contains("Edited") && e.contains("Changed lines")
         let r2 = tool_dispatch("read", "{\"path\":${p}}")

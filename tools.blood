@@ -216,7 +216,7 @@ pub fn tool_read(args: str) -> str needs { std.sys.Fs } {
     if mime.len() > 0u64 {
         let size = try { std.sys.Fs.stat(path.clone())?.len } catch { _ => 0u64 }
         let out = "Image ${path} [${mime}] (${std.text.show(size)} bytes). This is a text-only model, so the image pixels are not shown; use tools.bash (file, identify, python) to inspect it or describe what you need from it."
-        return "{\"output\":${json_escape(out)},\"is_image\":true,\"mime\":\"${mime}\"}"
+        return json_escape(out)
     }
     let offset = arg_u64(args, "offset") ?? 1u64
     if offset < 1u64 { offset = 1u64 }
@@ -233,11 +233,12 @@ pub fn tool_read(args: str) -> str needs { std.sys.Fs } {
         i += 1u64
         count += 1u64
     }
-    let js = json_escape(out)
-    let ts = std.text.show(total)
-    let os = std.text.show(offset)
-    let more = if i < total { "true" } else { "false" }
-    "{\"output\":${js},\"total_lines\":${ts},\"offset\":${os},\"has_more\":${more}}"
+    if i < total {
+        let rem = total - i
+        let next = i + 1u64
+        std.text.push(mut out, "\n[${std.text.show(rem)} more lines in file. Use offset=${std.text.show(next)} to continue.]")
+    }
+    json_escape(out)
 }
 
 priv fn write_ok_json(path: str, content: str) -> str {

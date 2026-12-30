@@ -51,7 +51,6 @@ test "read reports image placeholder" {
         let _ = std.sys.Fs.write(f.clone(), std.bytes.of_str("not-a-real-png"))?
         let p = json_escape(f)
         let r = tool_dispatch("read", "{\"path\":${p}}")
-        assert r.contains("is_image")
-        assert r.contains("image/png")
+        assert r.contains("Image ") && r.contains("image/png")
     }
 }

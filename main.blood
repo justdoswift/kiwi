@@ -248,7 +248,7 @@ test "codemode bridge calls tools.write/read/edit/search" {
         let p = json_escape(f)
         let h = Qjs.qjs_new(64 * 1024 * 1024, 512 * 1024) ?? return
         defer Qjs.qjs_free(h)
-        let code = "await tools.write({path: ${p}, content: \"one\\ntwo\\n\"}); await tools.edit({path: ${p}, old: \"two\", new: \"TWO\"}); const r = await tools.read({path: ${p}}); const s = await tools.search({pattern: \"TWO\", path: ${p}}); text(r.output.trim() + \"|\" + s.output.trim());"
+        let code = "await tools.write({path: ${p}, content: \"one\\ntwo\\n\"}); await tools.edit({path: ${p}, old: \"two\", new: \"TWO\"}); const r = await tools.read({path: ${p}}); const s = await tools.search({pattern: \"TWO\", path: ${p}}); text(r.trim() + \"|\" + s.output.trim());"
         let r = eval_js(h, code, 5000)?
         assert r.contains("one")
         assert r.contains("TWO")

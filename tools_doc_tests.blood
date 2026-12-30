@@ -18,10 +18,10 @@ test "read offset is 1-based" {
         let p = json_escape(f)
         let _ = tool_dispatch("write", "{\"path\":${p},\"content\":\"a\\nb\\nc\\nd\\n\"}")
         let r = tool_dispatch("read", "{\"path\":${p},\"offset\":2,\"limit\":2}")
-        assert r.contains("\"output\":\"b\\nc\\n\"")
-        assert r.contains("\"offset\":2")
-        assert r.contains("\"has_more\":true")
+        assert r.contains("b\\nc\\n")
+        assert r.contains("1 more lines in file. Use offset=4 to continue.")
         let r0 = tool_dispatch("read", "{\"path\":${p}}")
-        assert r0.contains("\"output\":\"a\\nb\\nc\\nd\\n\"")
+        assert r0.contains("a\\nb\\nc\\nd\\n")
+        assert !r0.contains("more lines")
     }
 }
