@@ -1,12 +1,12 @@
 # Sweetest FHT measurements
 
-All runs: \`frontier-harness-eval/frontier-harness-eval@v1.1.0\`, agent \`sweetest_agent:SweetestAgent\`,
-model \`magpie/openkodo/deepseek-v4.1-flash-1214\` (gateway \`openkodo/deepseek-v4.1-flash-1214\`),
-\`--ak timeout_sec=1200\`, \`-k 5 -n 5\`, Linux amd64 binary built on Debian 12 (bookworm, clang-16).
+All runs: `frontier-harness-eval/frontier-harness-eval@v1.1.0`, agent `sweetest_agent:SweetestAgent`,
+model `magpie/openkodo/deepseek-v4.1-flash-1214` (gateway `openkodo/deepseek-v4.1-flash-1214`),
+`--ak timeout_sec=1200`, `-k 5 -n 5`, Linux amd64 binary built on Debian 12 (bookworm, clang-16).
 
 ## n=5 (sweetest)
 
-### bun-sourcemap-leak — job \`jobs-sweetest/sweetest-bun-n5b\` (after tool_calls comma fix)
+### bun-sourcemap-leak — job `jobs-sweetest/sweetest-bun-n5b` (after tool_calls comma fix)
 
 | trial | reward | failed | turns | elapsed_ms | prompt_tokens | completion_tokens |
 |---|---|---|---|---|---|---|
@@ -18,7 +18,7 @@ model \`magpie/openkodo/deepseek-v4.1-flash-1214\` (gateway \`openkodo/deepseek-
 
 - pass 0/5; failed mean **3.8** ([9,2,2,4,2]); turns mean 17.4; elapsed mean 332s; prompt mean 549,753; completion mean 27,315.
 
-### cargo-flight-dispatch — job \`jobs-sweetest/sweetest-cargo-n5b\` (after stream-retry fix)
+### cargo-flight-dispatch — job `jobs-sweetest/sweetest-cargo-n5b` (after stream-retry fix)
 
 | trial | reward | failed | turns | elapsed_ms | prompt_tokens | completion_tokens |
 |---|---|---|---|---|---|---|
@@ -29,7 +29,7 @@ model \`magpie/openkodo/deepseek-v4.1-flash-1214\` (gateway \`openkodo/deepseek-
 | mbWR5zC | 0 | 8 | 14 | 212601 | 308430 | 29207 |
 
 - pass 0/5; failed mean **10.0** ([8,18,8,8,8]); turns mean 13.6; elapsed mean 244s; prompt mean 357,509; completion mean 25,916.
-- LVq44Cy hit \`stream interrupted (no finish_reason)\` three times in a row and stopped early (7 turns, 18 failed).
+- LVq44Cy hit `stream interrupted (no finish_reason)` three times in a row and stopped early (7 turns, 18 failed).
 - stream_retry fired in 3 of 5 cargo trials (1, 3, 1 retries).
 
 ## Sweet 0.0.94 baseline (fht-variance-A, SWEET_TOOLMODE=0 SWEET_CONTRACT=0, n=5)
@@ -49,13 +49,13 @@ model \`magpie/openkodo/deepseek-v4.1-flash-1214\` (gateway \`openkodo/deepseek-
 
 ## Bugs found during measurement (fixed)
 
-1. Multiple tool_calls in one turn were joined without commas -> HTTP 400 \`invalid character '{' after array element\`. Fixed in agent.blood; first bun n=5 run (\`sweetest-bun-n5\`) was invalidated.
-2. Stream ending without finish_reason was treated as a final (empty) answer -> agent stopped with no output. Fixed: retry up to 3 times, then error. cargo run \`sweetest-cargo-n5\` (before fix) had 2 such early stops; rerun as \`sweetest-cargo-n5b\`.
+1. Multiple tool_calls in one turn were joined without commas -> HTTP 400 `invalid character '{' after array element`. Fixed in agent.blood; first bun n=5 run (`sweetest-bun-n5`) was invalidated.
+2. Stream ending without finish_reason was treated as a final (empty) answer -> agent stopped with no output. Fixed: retry up to 3 times, then error. cargo run `sweetest-cargo-n5` (before fix) had 2 such early stops; rerun as `sweetest-cargo-n5b`.
 
 ## Build notes
 
-- Linux binary: \`build/sweetest-linux-amd64\` (3.45MB), built in Debian 12 bookworm container with clang-16 and Blood 0.0.26 (glibc 2.36 matches the task images). A persistent builder container \`sweetest-builder\` holds clang-16 + \`/opt/blood\`.
-- Harbor adapter: \`eval/harbor/sweetest_agent.py\`.
+- Linux binary: `build/sweetest-linux-amd64` (3.45MB), built in Debian 12 bookworm container with clang-16 and Blood 0.0.26 (glibc 2.36 matches the task images). A persistent builder container `sweetest-builder` holds clang-16 + `/opt/blood`.
+- Harbor adapter: `eval/harbor/sweetest_agent.py`.
 
 ## n=5 (sweetest v2, after web_fetch / streaming / sessions / CLI / syntax-repair / tool fixes)
 
@@ -219,3 +219,46 @@ Job: `jobs-sweetest/sweetest-top10` (30 min total, 4 concurrent, -k 1). Binary: 
 - **passed 7/10**; passed tasks mean turns 20.0 / 510s; all tasks mean turns 20.2 / 507s.
 - Two tasks hit the 40-turn cap and still passed (batched-eval-parity, code-from-image).
 - Failed: bun-sourcemap-leak (2 tests failed), cargo-flight-dispatch (7 failed), chess-best-move (1 failed).
+
+## Speed normalization (model-independent)
+
+Raw wall-clock is dominated by model/gateway speed, which is unstable between runs
+(ttft spikes 35-129s, throughput varies).  To compare harness speed fairly we
+normalize every trial to a reference model speed:
+
+    norm_s = turns * TTFT_REF + completion_tokens / TPS_REF + tool_s
+
+- TTFT_REF = 6.4s per request (median ttft of sweetest-top10, 202 requests)
+- TPS_REF  = 177.5 tok/s (total completion tokens / total generation seconds of that run)
+- tool_s   = measured tool execution time (model-independent)
+
+Script: `eval/normalize_speed.py <job-dir>`.
+
+### sweetest-top10 (0.0.1 baseline)
+
+| task | turns | raw_s | ttft_s | gen_s | tool_s | ct | norm_s |
+|---|---|---|---|---|---|---|---|
+| adaptive-rejection-sampler | 8 | 574 | 84 | 479 | 11 | 79030 | 508 |
+| batched-eval-parity | 40 | 783 | 438 | 328 | 18 | 64857 | 640 |
+| bun-sourcemap-leak | 17 | 304 | 169 | 114 | 20 | 21488 | 250 |
+| caffe-cifar-10 | 38 | 763 | 325 | 85 | 353 | 14932 | 680 |
+| cancel-async-tasks | 6 | 190 | 96 | 92 | 3 | 19292 | 150 |
+| cargo-flight-dispatch | 19 | 608 | 262 | 342 | 4 | 64516 | 489 |
+| chess-best-move | 26 | 589 | 320 | 104 | 165 | 21214 | 451 |
+| circuit-fibsqrt | 5 | 324 | 58 | 250 | 17 | 29719 | 217 |
+| code-from-image | 40 | 777 | 387 | 277 | 112 | 51928 | 660 |
+| constraints-scheduling | 3 | 153 | 142 | 11 | 0 | 2598 | 34 |
+
+- raw total 5065s (mean 507s) -> **normalized total 4078s (mean 408s)**, about 20% of raw time was model-speed noise.
+- model speed coefficient for that run: ttft x1.07 (median 6.8s vs 6.4s), gen x1.00 (177.5 tok/s).
+- Request time split: ttft 2279s (52%), generation 2082s (48%); tools 703s (14% of total).
+- 12 requests with >5000 completion tokens = 54% of all generated tokens (largest: adaptive-rejection-sampler T2, 75,597 tokens in 469s).
+- 24 requests with ttft >= 25s = 1085s (gateway queueing/cold start, not harness).
+
+### Sweet baseline (reference, summary logs have no ttft split so gen is derived)
+
+| job | passed | turns | raw_s | tool_s | ct | norm_s (mean) |
+|---|---|---|---|---|---|---|
+| fht-sweet-blood-top10-20261228 | 8/10 | 134 | 2918 | 507 | 297297 | 3040 (304s) |
+| fht-justgo-top10 | 4/8 | 135 | 5450 | 1364 | 461385 | 4827 (603s) |
+| fht-pi-top10 | 4/7 | 143 | 4360 | 945 | 267549 | 3367 (481s) |
