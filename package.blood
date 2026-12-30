@@ -1,6 +1,6 @@
 Package {
     name: "sweetest"
-    version: "0.0.1"
+    version: "0.0.2"
     entry: "sweetest.main"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

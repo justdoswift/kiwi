@@ -46,7 +46,7 @@ class SweetestAgent(BaseAgent):
 
     @override
     def version(self) -> str | None:
-        return "0.0.1"
+        return "0.0.2"
 
     def __init__(
         self,
