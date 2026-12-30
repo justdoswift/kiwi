@@ -27,6 +27,13 @@ pub fn system_prompt(budget_sec: u64) -> str {
 You have two tools. codemode: run JavaScript (async) in a QuickJS sandbox; inside the script call await tools.bash({command, timeout_ms?, background?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}) or tools.edit({path, edits:[{old,new}]}), tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?}), tools.checklist({todos}), tools.web_fetch({url, max_chars?, find?}). Each returns a JSON object. Use text(...) to report output; store(key, value) / load(key) keep small JSON values across calls. Do many tool calls in one script to save round trips. subagent: delegate a self-contained task to a child agent with fresh context and the same codemode tool; it returns the child's final report.")
     std.text.push(mut s, "
 
+## Rules
+
+- Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.
+- Be concise in your responses
+- Show file paths clearly when working with files")
+    std.text.push(mut s, "
+
 ")
     std.text.push(mut s, checklist_guidance())
     std.text.push(mut s, "
@@ -151,7 +158,7 @@ pub fn compact_tool_messages(mut msgs: Vec<str>, keep_last: u64, max_chars: u64)
             let role = c.opt_str("role")? ?? ""
             if role == "tool" {
                 let content = c.opt_str("content")? ?? ""
-                if content.len() > max_chars {
+                if content.len() > max_chars && !content.contains("chars omitted") {
                     let id = c.opt_str("tool_call_id")? ?? ""
                     let clipped = clip_middle(content, max_chars)
                     msgs[i] = "{\"role\":\"tool\",\"tool_call_id\":${json_escape(id)},\"content\":${json_escape(clipped)}}"
@@ -242,10 +249,11 @@ pub fn run_agent_ex(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64
             }
             last_prompt_tokens = 0u64
         }
+        let ephemeral = ""
         if turn > 1u64 {
             let now_ns = std.perf.now_ns()
             if !last_assistant_had_text && (last_reminder_ns == 0u64 || now_ns - last_reminder_ns >= 20u64 * 1000000000u64) {
-                msgs.push("{\"role\":\"system\",\"content\":${json_escape(progress_reminder())}}")
+                std.text.push(mut ephemeral, ",{\"role\":\"system\",\"content\":${json_escape(progress_reminder())}}")
                 last_reminder_ns = now_ns
                 trace_emit(mut tr, "progress_reminder", "\"turn\":${std.text.show(turn)}")
             }
@@ -259,12 +267,13 @@ pub fn run_agent_ex(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64
                     if pct >= 75u64 { sent75 = true }
                     if pct >= 90u64 { sent90 = true }
                     let note = time_reminder_text(elapsed_s, budget_sec, hit)
-                    msgs.push("{\"role\":\"system\",\"content\":${json_escape(note.clone())}}")
+                    std.text.push(mut ephemeral, ",{\"role\":\"system\",\"content\":${json_escape(note.clone())}}")
                     trace_emit(mut tr, "time_reminder", "\"turn\":${std.text.show(turn)},\"elapsed_s\":${std.text.show(elapsed_s)},\"pct\":${std.text.show(hit)}")
                 }
             }
         }
         let joined = std.text.join(msgs, ",")
+        if ephemeral.len() > 0u64 { std.text.push(mut joined, ephemeral.clone()) }
         let body = build_request_body(cfg, joined, tools_json.clone())
         trace_emit(mut tr, "turn_start", "\"turn\":${std.text.show(turn)},\"messages\":${std.text.show(msgs.len())},\"request_chars\":${std.text.show(body.len())}")
         let r = LlmReply {}
