@@ -82,3 +82,27 @@ test "agent loop returns final content and traces request timing" {
         assert text.contains("\"finish_reason\":\"stop\"")
     }
 }
+
+
+test "agent retries 5xx responses then reports an error" {
+    provide { std.sys.Host, Qjs } {
+        let t = std.test.TempDir.with_prefix("sweetest")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("SWEETEST_LOG_DIR", dir.clone())
+            std.sys.Env.TestControl.set("SWEETEST_RETRY_BASE_MS", "0")
+            provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 500u16, "{\"error\":\"boom\"}")
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let out = run_agent(cfg, "hello", 3u64)?
+                assert out.starts_with("error: HTTP 500")
+            }
+        }
+        let text = agent_find_trace(dir.clone())?
+        assert text.contains("\"type\":\"stream_retry\"")
+        assert text.contains("http 500")
+        let summary = std.sys.Fs.read_text("${dir}/summary.jsonl")?
+        assert summary.contains("HTTP 500")
+    }
+}

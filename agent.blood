@@ -180,14 +180,31 @@ pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs 
         trace_emit(mut tr, "turn_start", "\"turn\":${std.text.show(turn)},\"messages\":${std.text.show(msgs.len())},\"request_chars\":${std.text.show(body.len())}")
         let r = LlmReply {}
         let attempt = 0u64
+        let max_attempts = 5u64
+        let retry_base_ms = std.num.parse_u64(env_or("SWEETEST_RETRY_BASE_MS", "1000")) ?? 1000u64
         let got_reply = false
-        while attempt < 3u64 && !got_reply {
+        while attempt < max_attempts && !got_reply {
             attempt += 1u64
-            r = chat_stream(cfg, body.clone(), |d: str| -> bool { d.len() >= 0u64 })?
-            if r.status == 200u16 && r.finish_reason.len() == 0u64 {
-                trace_emit(mut tr, "stream_retry", "\"turn\":${std.text.show(turn)},\"attempt\":${std.text.show(attempt)},\"reason\":\"empty finish_reason\"")
-                if attempt < 3u64 { std.time.sleep(std.time.millis(1000)) }
-                continue
+            r = try {
+                chat_stream(cfg, body.clone(), |d: str| -> bool { d.len() >= 0u64 })?
+            } catch {
+                _ => {
+                    let e = LlmReply {}
+                    e.status = 0u16
+                    e.finish_reason = "transport_error"
+                    e.error = "transport error (ClientError / InvalidHeader / BadReply)"
+                    e
+                }
+            }
+            let empty_stream = r.status == 200u16 && r.finish_reason.len() == 0u64
+            let retryable_status = r.status == 0u16 || r.status == 429u16 || r.status >= 500u16
+            if empty_stream || retryable_status {
+                let reason = if empty_stream { "empty finish_reason" } else if r.status == 0u16 { "transport_error" } else { "http ${std.text.show(r.status)}" }
+                if attempt < max_attempts {
+                    trace_emit(mut tr, "stream_retry", "\"turn\":${std.text.show(turn)},\"attempt\":${std.text.show(attempt)},\"reason\":\"${reason}\"")
+                    std.time.sleep(std.time.millis((retry_base_ms * attempt).to_i64()))
+                    continue
+                }
             }
             got_reply = true
         }
@@ -196,7 +213,7 @@ pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs 
         total_completion += r.completion_tokens
         trace_emit(mut tr, "request", "\"turn\":${std.text.show(turn)},\"duration_ms\":${std.text.show(r.duration_ms)},\"ttft_ms\":${std.text.show(r.ttft_ms)},\"status\":${std.text.show(r.status)},\"finish_reason\":${json_escape(r.finish_reason.clone())},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)},\"content_chars\":${std.text.show(r.content.len())},\"reasoning_chars\":${std.text.show(r.reasoning.len())},\"tool_calls\":${std.text.show(r.tool_calls.len())},\"error\":${json_escape(r.error.clone())}")
         if r.status == 200u16 && r.finish_reason.len() == 0u64 {
-            error_msg = "stream interrupted (no finish_reason) after 3 attempts"
+            error_msg = "stream interrupted (no finish_reason) after ${std.text.show(attempt)} attempts"
             trace_emit(mut tr, "error", "\"where\":\"stream\",\"turn\":${std.text.show(turn)},\"reason\":\"no finish_reason\"")
             break
         }
