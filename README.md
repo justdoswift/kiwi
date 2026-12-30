@@ -83,12 +83,13 @@ export SWEETEST_TIME_BUDGET_SEC=1200
 | `SWEETEST_RETRY_BASE_MS` | retry backoff base in ms (default 1000; retries transport/429/5xx/empty-stream up to 5 times) |
 | `SWEETEST_SESSION_DIR` | where agent sessions are saved (default `~/.local/share/sweetest/sessions`) |
 | `SWEETEST_STREAM` | `auto` (default: stderr is a TTY) / `1` / `0` — stream content deltas to stderr |
+| `SWEETEST_MAX_TOKENS` | max completion tokens per request (default 32768) |
 | `SWEETEST_BLOOD_SEARCH` | path to the `blood-search` binary used by `web_fetch` (default `~/.local/bin/blood-search`, else `blood-search` on PATH) |
 
 ## Tools (inside `codemode`)
 
 - `await tools.bash({command, timeout_ms?, background?})` — `/bin/sh -c`; default timeout 300s (search commands 10s, download/install 30s); output over 12000 chars is truncated on line boundaries (head 1/3 + tail 2/3) and saved to `full_output_path`; `background: true` returns `pid`, `log_path`, `status_path`.
-- `await tools.read({path, offset?, limit?})` — text lines (0-based offset, default limit 2000); image files return a placeholder with mime and size.
+- `await tools.read({path, offset?, limit?})` — text lines (0-based offset, default limit 2000); image files (png/jpg/gif/webp/bmp) are attached to the tool result as an `image_url` block so the model can see them directly.
 - `await tools.write({path, content})` — creates parent dirs if needed.
 - `await tools.edit({path, old, new})` or `{path, edits: [{old, new}, ...]}` — exact replacement, each `old` must match exactly once; failures include a similarity-based hint with candidate lines.
 - `await tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?})` — substring search across files (skips `.git`, `node_modules`, `target`, `build`, hidden files).

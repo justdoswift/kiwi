@@ -199,7 +199,7 @@ pub fn tool_bash(args: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.
     "{\"output\":${json_escape(text)},\"exit_code\":${cs},\"timed_out\":${ts},\"truncated\":${tr}${fp}}"
 }
 
-priv fn image_mime(path: str) -> str {
+pub fn image_mime(path: str) -> str {
     let lower = std.text.ascii_lower_str(path.clone())
     if lower.ends_with(".png") { return "image/png" }
     if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { return "image/jpeg" }
@@ -209,13 +209,24 @@ priv fn image_mime(path: str) -> str {
     ""
 }
 
+/// Builds an OpenAI image_url content block (data URL) for an image file; "" when unreadable/too large.
+pub fn image_data_block(path: str) -> str needs { std.sys.Fs } {
+    let mime = image_mime(path.clone())
+    if mime.len() == 0u64 { return "" }
+    let bytes = try { std.sys.Fs.read(path.clone())? } catch { std.sys.IoError { .. } => return "" }
+    if bytes.len() == 0u64 { return "" }
+    if bytes.len() > 8u64 * 1024u64 * 1024u64 { return "" }
+    let b64 = std.enc.base64_str(bytes.view_of(), std.enc.Base64.Standard)
+    "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:${mime};base64,${b64}\"}}"
+}
+
 pub fn tool_read(args: str) -> str needs { std.sys.Fs } {
     let path = arg_str(args, "path") ?? ""
     if path.len() == 0u64 { return err_json("read: missing path") }
     let mime = image_mime(path.clone())
     if mime.len() > 0u64 {
         let size = try { std.sys.Fs.stat(path.clone())?.len } catch { _ => 0u64 }
-        let out = "Image ${path} [${mime}] (${std.text.show(size)} bytes). This is a text-only model, so the image pixels are not shown; use tools.bash (file, identify, python) to inspect it or describe what you need from it."
+        let out = "Image ${path} [${mime}] (${std.text.show(size)} bytes). The image is attached to this tool result; you can see it directly."
         return json_escape(out)
     }
     let offset = arg_u64(args, "offset") ?? 1u64

@@ -1,7 +1,7 @@
 namespace sweetest
 
 pub fn codemode_tool_json() -> str {
-    r#"{"type":"function","function":{"name":"codemode","description":"Run JavaScript (async) in a sandboxed QuickJS runtime. Use text(...) to print output. Inside the script you can await tools.bash({command, timeout_ms?, background?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}) or tools.edit({path, edits:[{old,new}]}), tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?}), tools.checklist({todos:[{text,status}]}), tools.web_fetch({url, max_chars?, find?}) to read a URL as clean Markdown. read returns the file text as a string; the other tools return a JSON object. Use store(key, value) / load(key) for small JSON values that must survive between codemode calls. Do many tool calls in one script to save round trips.","parameters":{"type":"object","properties":{"code":{"type":"string","description":"JavaScript source to execute. Use await tools.X(...) for tools and text(...) to produce output."}},"required":["code"]}}}"#
+    r#"{"type":"function","function":{"name":"codemode","description":"Run JavaScript (async) in a sandboxed QuickJS runtime. Use text(...) to print output. Inside the script you can await tools.bash({command, timeout_ms?, background?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}) or tools.edit({path, edits:[{old,new}]}), tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?}), tools.checklist({todos:[{text,status}]}), tools.web_fetch({url, max_chars?, find?}) to read a URL as clean Markdown. read returns the file text as a string (for image files the image is attached to the tool result so you can see it directly); the other tools return a JSON object. Use store(key, value) / load(key) for small JSON values that must survive between codemode calls. Do many tool calls in one script to save round trips.","parameters":{"type":"object","properties":{"code":{"type":"string","description":"JavaScript source to execute. Use await tools.X(...) for tools and text(...) to produce output."}},"required":["code"]}}}"#
 }
 
 pub fn subagent_tool_json() -> str {
@@ -24,7 +24,7 @@ pub fn system_prompt(budget_sec: u64) -> str {
 
 ## Tools
 
-You have two tools. codemode: run JavaScript (async) in a QuickJS sandbox; inside the script call await tools.bash({command, timeout_ms?, background?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}) or tools.edit({path, edits:[{old,new}]}), tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?}), tools.checklist({todos}), tools.web_fetch({url, max_chars?, find?}). read returns the file text as a string; the other tools return a JSON object. Use text(...) to report output; store(key, value) / load(key) keep small JSON values across calls. Do many tool calls in one script to save round trips. subagent: delegate a self-contained task to a child agent with fresh context and the same codemode tool; it returns the child's final report.")
+You have two tools. codemode: run JavaScript (async) in a QuickJS sandbox; inside the script call await tools.bash({command, timeout_ms?, background?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}) or tools.edit({path, edits:[{old,new}]}), tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?}), tools.checklist({todos}), tools.web_fetch({url, max_chars?, find?}). read returns the file text as a string (for image files the image is attached so you can see it directly); the other tools return a JSON object. Use text(...) to report output; store(key, value) / load(key) keep small JSON values across calls. Do many tool calls in one script to save round trips. subagent: delegate a self-contained task to a child agent with fresh context and the same codemode tool; it returns the child's final report.")
     std.text.push(mut s, "
 
 ## Rules
@@ -437,7 +437,28 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
             let clipped = clip_middle(content, 60000u64)
             let oc = json_escape(clipped)
             let cid = json_escape(tc.id.clone())
-            msgs.push("{\"role\":\"tool\",\"tool_call_id\":${cid},\"content\":${oc}}")
+            let img_blocks = ""
+            let seen_img = ""
+            for ci in ei.calls {
+                if ci.name == "read" && ci.ok {
+                    let ip = arg_str(ci.args.clone(), "path") ?? ""
+                    if ip.len() > 0u64 && image_mime(ip.clone()).len() > 0u64 {
+                        if !seen_img.contains(ip.clone()) {
+                            let blk = image_data_block(ip.clone())
+                            if blk.len() > 0u64 {
+                                if img_blocks.len() > 0u64 { std.text.push(mut img_blocks, ",") }
+                                std.text.push(mut img_blocks, blk.clone())
+                                std.text.push(mut seen_img, "${ip}|")
+                            }
+                        }
+                    }
+                }
+            }
+            if img_blocks.len() > 0u64 {
+                msgs.push("{\"role\":\"tool\",\"tool_call_id\":${cid},\"content\":[{\"type\":\"text\",\"text\":${oc}},${img_blocks}]}")
+            } else {
+                msgs.push("{\"role\":\"tool\",\"tool_call_id\":${cid},\"content\":${oc}}")
+            }
         }
         if error_msg.len() > 0u64 { break }
         trace_emit(mut tr, "turn_end", "\"turn\":${std.text.show(turn)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)}")

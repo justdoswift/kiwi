@@ -6,8 +6,8 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 BUILDER="sweetest-builder"
-BLOOD_VERSION="0.0.26"
-BLOOD_TARBALL="/tmp/blood-linux-x86_64.tar.gz"
+BLOOD_VERSION="0.0.28"
+BLOOD_TARBALL="/tmp/blood-linux-0.0.28-x86_64.tar.gz"
 BLOOD_URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
 OUT="${REPO}/build/sweetest-linux-amd64"
 
