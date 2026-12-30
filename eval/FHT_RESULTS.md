@@ -350,3 +350,34 @@ Job `jobs-sweetest/sweetest-top10-v004-effnone`; same 10 tasks, model/gateway, `
 Totals: passed **3/10** (default 7/10); turns 340 (default 131); ct 166775 (default 316565); tool 864s; norm 3979s (default 3126s); raw 4026s.
 Model speed this run: ttft median 6.7s (x1.05), gen 220.3 tok/s (x0.81 faster).
 Conclusion: reasoning is load-bearing. Turning it off cuts generation time 3x but the model flails (turns 131->340, 4 tasks hit the 60-turn cap), loses 4 passing tasks, and normalized time gets worse. Keep effort unset (default) for sweetest.
+
+## 0.0.4 P2 A/B: SWEETEST_REASONING_EFFORT=low (2026-12-31)
+
+Job `jobs-sweetest/sweetest-top10-v004-efflow`; same 10 tasks, model/gateway, `timeout_sec=1200`, `-k 1 -n 4`, `--ak reasoning_effort=low` (gateway routing log confirms effort=low for all 111 requests; reasoning share 0.70 vs 0.79 default).
+
+| task | reward | failed | turns | norm_s |
+|---|---|---|---|---|
+| adaptive-rejection-sampler | 1.0 | 0 | 10 | 257 |
+| batched-eval-parity | 1.0 | 0 | 29 | 722 |
+| bun-sourcemap-leak | 0.0 | 9 | 10 | 161 |
+| caffe-cifar-10 | 1.0 | 0 | 16 | 581 |
+| cancel-async-tasks | 0.0 | 1 | 5 | 84 |
+| cargo-flight-dispatch | 0.0 | 8 | 12 | 256 |
+| chess-best-move | 1.0 | 0 | 10 | 161 |
+| circuit-fibsqrt | 1.0 | 0 | 10 | 219 |
+| code-from-image | 1.0 | 0 | 6 | 48 |
+| constraints-scheduling | 1.0 | 0 | 3 | 31 |
+
+Totals: passed **7/10** (same as default); turns 111 (default 131); ct 228500 (default 316565); tool 522s; norm **2520s** (default 3126s, -19%); raw 3016s.
+Model speed this run: ttft median 8.2s (x1.29), gen 182.1 tok/s (x0.97).
+
+Three-arm summary (same 10 tasks, single run each, 0.0.4 binary with image input):
+
+| arm | pass | turns | ct | tool_s | norm_s | raw_s |
+|---|---|---|---|---|---|---|
+| default (unset) | 7/10 | 131 | 316565 | 504 | 3126 | 4120 |
+| low | 7/10 | 111 | 228500 | 522 | 2520 | 3016 |
+| none | 3/10 | 340 | 166775 | 864 | 3979 | 4026 |
+
+Pass-set differences vs default: low swaps cancel-async-tasks (0.0, 1 failed) for batched-eval-parity (1.0); default swaps batched (0.0) for cancel (1.0). Both are single-run, and batched was 2/3 in an earlier n=3 recheck, so the swap is within noise.
+Conclusion: none is clearly harmful (3/10, turns explode). low keeps 7/10 while cutting norm 19% and completion tokens 28% — promising, but single run; keep default unset until a larger sample confirms low.
