@@ -227,7 +227,7 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
     } else { subagent_system_prompt() }
     let tools_json = tools_json_for(depth)
     let argv = std.text.join(std.os.args(), " ")
-    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.3\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
+    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.4\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
     let msgs: Vec<str> = []
     let resumed_n = 0u64
     if session_path.len() > 0u64 {
@@ -307,7 +307,7 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
         if ephemeral.len() > 0u64 { std.text.push(mut joined, ephemeral.clone()) }
         let body = build_request_body(cfg, joined, tools_json.clone())
         trace_emit(mut tr, "turn_start", "\"turn\":${std.text.show(turn)},\"messages\":${std.text.show(msgs.len())},\"request_chars\":${std.text.show(body.len())}")
-        let _ = on_event("turn.start", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)}")
+        if !on_event("turn.start", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)}") { error_msg = "aborted"; break }
         let r = LlmReply {}
         let attempt = 0u64
         let max_attempts = 5u64
@@ -394,7 +394,7 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
             total_tool_calls += 1u64
             let code = arg_str(tc.arguments.clone(), "code") ?? ""
             trace_emit(mut tr, "tool_call_start", "\"turn\":${std.text.show(turn)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"code\":${json_escape(clip_middle(code.clone(), 8000u64))}")
-            let _ = on_event("tool.start", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"args\":${json_escape(clip_middle(tc.arguments.clone(), 4000u64))}")
+            if !on_event("tool.start", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"args\":${json_escape(clip_middle(tc.arguments.clone(), 4000u64))}") { error_msg = "aborted"; break }
             let t_tool = std.perf.now_ns()
             let out = if tc.name == "codemode" {
                 eval_js(h, code, 600000u32)?
@@ -432,13 +432,14 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
             }
             let oks = if ei.ok { "true" } else { "false" }
             trace_emit(mut tr, "tool_call_end", "\"turn\":${std.text.show(turn)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"duration_ms\":${std.text.show(tool_ms)},\"ok\":${oks},\"output_chars\":${std.text.show(ei.output.len())},\"error\":${json_escape(clip_middle(ei.error.clone(), 2000u64))},\"nested\":[${nested_str}]")
-            let _ = on_event("tool.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"ok\":${oks},\"duration_ms\":${std.text.show(tool_ms)},\"output\":${json_escape(clip_middle(ei.output.clone(), 60000u64))},\"error\":${json_escape(clip_middle(ei.error.clone(), 2000u64))},\"nested\":[${nested_str.clone()}]")
+            if !on_event("tool.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"ok\":${oks},\"duration_ms\":${std.text.show(tool_ms)},\"output\":${json_escape(clip_middle(ei.output.clone(), 60000u64))},\"error\":${json_escape(clip_middle(ei.error.clone(), 2000u64))},\"nested\":[${nested_str.clone()}]") { error_msg = "aborted"; break }
             let content = if ei.ok { ei.output.clone() } else { "{\"ok\":false,\"error\":${json_escape(clip_middle(ei.error.clone(), 2000u64))}}" }
             let clipped = clip_middle(content, 60000u64)
             let oc = json_escape(clipped)
             let cid = json_escape(tc.id.clone())
             msgs.push("{\"role\":\"tool\",\"tool_call_id\":${cid},\"content\":${oc}}")
         }
+        if error_msg.len() > 0u64 { break }
         trace_emit(mut tr, "turn_end", "\"turn\":${std.text.show(turn)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)}")
         let _ = on_event("turn.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)},\"duration_ms\":${std.text.show(r.duration_ms)},\"ttft_ms\":${std.text.show(r.ttft_ms)}")
         if session_path.len() > 0u64 { let _ = session_save(session_path.clone(), msgs.clone()) }

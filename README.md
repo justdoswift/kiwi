@@ -18,8 +18,9 @@ on Linux), no external runtime, no Node/Bun.
 
 | file | role |
 |---|---|
-| `main.blood` | CLI entry: `sweetest` (REPL in a terminal, help otherwise), `sweetest repl`, `sweetest chat <prompt>`, `sweetest agent <prompt> [max_turns]`, `sweetest skills`, `sweetest sessions`, `sweetest serve --stdio`; the `@export("blood_tool_call")` bridge |
+| `main.blood` | CLI entry: `sweetest` (REPL in a terminal, help otherwise), `sweetest repl`, `sweetest tui`, `sweetest chat <prompt>`, `sweetest agent <prompt> [max_turns]`, `sweetest skills`, `sweetest sessions`, `sweetest serve --stdio`; the `@export("blood_tool_call")` bridge |
 | `repl.blood` | interactive REPL: reads a line, runs one agent turn on a persistent session, streams the reply to stdout |
+| `tui.blood` | full-screen TUI on `pkg/terminal`: transcript with scrolling, input box, streaming replies, tool lines, status bar, Ctrl-C abort; falls back to `repl` when stdin is not a TTY |
 | `skills.blood` | Noodle-style skills: scans `.agents/skills/*/SKILL.md`, parses frontmatter (`name`, `description`, `schedule`), injects metadata-only into the prompt (body read on demand) |
 | `agent.blood` | agent loop: messages, tool calls, retries, compaction, subagent recursion, trace events |
 | `llm.blood` | OpenAI-compatible streaming chat client (SSE via `http.Client` + `http.SseParser`) |
@@ -59,6 +60,7 @@ export SWEETEST_TIME_BUDGET_SEC=1200
 /tmp/sweetest --help
 /tmp/sweetest                                  # interactive REPL (in a terminal)
 /tmp/sweetest repl --resume <id>                # continue a saved session interactively
+/tmp/sweetest tui                              # full-screen TUI (needs a TTY)
 /tmp/sweetest skills
 /tmp/sweetest agent "Fix the failing test in /app" 40
 /tmp/sweetest agent --session work --max-turns 20 "First task..."
