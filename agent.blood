@@ -1,11 +1,60 @@
 namespace sweetest
 
 pub fn codemode_tool_json() -> str {
-    r#"{"type":"function","function":{"name":"codemode","description":"Run JavaScript (async) in a sandboxed QuickJS runtime. Use text(...) to print output. Inside the script you can await tools.bash({command, timeout_ms?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}), tools.search({pattern, path?, max_hits?}). Each returns a JSON object. Do many tool calls in one script to save round trips.","parameters":{"type":"object","properties":{"code":{"type":"string","description":"JavaScript source to execute. Use await tools.X(...) for tools and text(...) to produce output."}},"required":["code"]}}}"#
+    r#"{"type":"function","function":{"name":"codemode","description":"Run JavaScript (async) in a sandboxed QuickJS runtime. Use text(...) to print output. Inside the script you can await tools.bash({command, timeout_ms?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}), tools.search({pattern, path?, max_hits?}), tools.checklist({todos:[{text,status}]}). Each returns a JSON object. Do many tool calls in one script to save round trips.","parameters":{"type":"object","properties":{"code":{"type":"string","description":"JavaScript source to execute. Use await tools.X(...) for tools and text(...) to produce output."}},"required":["code"]}}}"#
 }
 
-pub fn system_prompt() -> str {
-    "You are Sweetest, a minimal coding agent running in a terminal. You have one tool: codemode (JavaScript in a QuickJS sandbox). Inside it, call await tools.bash/read/write/edit/search. Do as much as possible per codemode call: combine independent reads, searches and shell commands in one script, loop over files, parse JSON in JS instead of shelling out. Use text(...) to report results. Keep going until the task is done, then reply with a short summary."
+pub fn system_prompt(budget_sec: u64) -> str {
+    let s = "You are a coding assistant running inside Sweetest, a coding agent harness. Help users inspect files, run commands, and modify code."
+    std.text.push(mut s, "
+
+## Tools
+
+You have one tool, codemode: run JavaScript (async) in a QuickJS sandbox. Inside the script call await tools.bash({command, timeout_ms?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}), tools.search({pattern, path?, max_hits?}), tools.checklist({todos}). Each returns a JSON object. Use text(...) to report output. Do many tool calls in one script to save round trips.")
+    std.text.push(mut s, "
+
+")
+    std.text.push(mut s, checklist_guidance())
+    std.text.push(mut s, "
+
+")
+    std.text.push(mut s, codemode_syntax_guidance())
+    std.text.push(mut s, "
+
+")
+    std.text.push(mut s, problem_solving_guidance())
+    std.text.push(mut s, "
+
+")
+    std.text.push(mut s, finish_check_guidance())
+    std.text.push(mut s, "
+
+")
+    std.text.push(mut s, progress_guidance())
+    std.text.push(mut s, "
+
+")
+    std.text.push(mut s, stopping_guidance())
+    std.text.push(mut s, "
+
+")
+    std.text.push(mut s, resource_guidance())
+    std.text.push(mut s, "
+
+")
+    std.text.push(mut s, batching_guidance())
+    std.text.push(mut s, "
+
+")
+    std.text.push(mut s, reasoning_guidance())
+    if budget_sec > 0u64 {
+        std.text.push(mut s, "
+
+## Time budget
+
+You have about ${std.text.show(budget_sec)} seconds for this task. Plan so the required output and final answer are written well before that limit; reserve roughly the last 20% for that.")
+    }
+    s
 }
 
 pub fn build_request_body(cfg: LlmConfig, messages_json: str, tools_json: str) -> str {
@@ -54,10 +103,26 @@ priv fn parse_eval(out: str) -> EvalInfo {
     info
 }
 
+priv fn env_budget_sec() -> u64 needs { std.sys.Env } {
+    if std.sys.Env.var("SWEETEST_TIME_BUDGET_SEC") is .Some(v) { if (std.num.parse_u64(v) ?? 0u64) > 0u64 { return std.num.parse_u64(v) ?? 0u64 } }
+    if std.sys.Env.var("SWEET_TIME_BUDGET_SEC") is .Some(v) { if (std.num.parse_u64(v) ?? 0u64) > 0u64 { return std.num.parse_u64(v) ?? 0u64 } }
+    0u64
+}
+
+priv fn time_reminder_text(elapsed_s: u64, budget_s: u64, pct: u64) -> str {
+    let used = std.text.show(elapsed_s)
+    let total = std.text.show(budget_s)
+    let p = std.text.show(pct)
+    if pct >= 90u64 { return "Time check: about ${used}s of your ${total}s budget has elapsed (${p}%). Stop exploring now and deliver your best current result immediately, even if incomplete; write the required output or answer first, then state what remains." }
+    if pct >= 75u64 { return "Time check: about ${used}s of your ${total}s budget has elapsed (${p}%). Wrap up now: finish the current step, write the required output or answer, and summarize. Do not start new searches, downloads, or extra verification." }
+    "Time check: about ${used}s of your ${total}s budget has elapsed (${p}%). Start converging: keep only steps that directly produce or verify the required answer or output."
+}
+
 pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
     let log_dir = trace_dir()
     let tr = trace_open(log_dir.clone(), "agent")
-    let sys_text = system_prompt()
+    let budget_sec = env_budget_sec()
+    let sys_text = system_prompt(budget_sec)
     let tools_json = codemode_tool_json()
     let cwd = std.sys.Fs.resolve(".") ?? ""
     let argv = std.text.join(std.os.args(), " ")
@@ -80,8 +145,36 @@ pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs 
     let total_tool_ms = 0u64
     let total_request_ms = 0u64
     let error_msg = ""
+    let t0_ns = std.perf.now_ns()
+    let last_assistant_had_text = false
+    let last_reminder_ns = 0u64
+    let sent50 = false
+    let sent75 = false
+    let sent90 = false
     while turn < max_turns {
         turn += 1u64
+        if turn > 1u64 {
+            let now_ns = std.perf.now_ns()
+            if !last_assistant_had_text && (last_reminder_ns == 0u64 || now_ns - last_reminder_ns >= 20u64 * 1000000000u64) {
+                msgs.push("{\"role\":\"system\",\"content\":${json_escape(progress_reminder())}}")
+                last_reminder_ns = now_ns
+                trace_emit(mut tr, "progress_reminder", "\"turn\":${std.text.show(turn)}")
+            }
+            if budget_sec > 0u64 {
+                let elapsed_s = (now_ns - t0_ns) / 1000000000u64
+                let pct = elapsed_s * 100u64 / budget_sec
+                let hit = 0u64
+                if pct >= 90u64 && !sent90 { hit = 90u64 } else if pct >= 75u64 && !sent75 { hit = 75u64 } else if pct >= 50u64 && !sent50 { hit = 50u64 }
+                if hit > 0u64 {
+                    if pct >= 50u64 { sent50 = true }
+                    if pct >= 75u64 { sent75 = true }
+                    if pct >= 90u64 { sent90 = true }
+                    let note = time_reminder_text(elapsed_s, budget_sec, hit)
+                    msgs.push("{\"role\":\"system\",\"content\":${json_escape(note.clone())}}")
+                    trace_emit(mut tr, "time_reminder", "\"turn\":${std.text.show(turn)},\"elapsed_s\":${std.text.show(elapsed_s)},\"pct\":${std.text.show(hit)}")
+                }
+            }
+        }
         let joined = std.text.join(msgs, ",")
         let body = build_request_body(cfg, joined, tools_json.clone())
         trace_emit(mut tr, "turn_start", "\"turn\":${std.text.show(turn)},\"messages\":${std.text.show(msgs.len())},\"request_chars\":${std.text.show(body.len())}")
@@ -95,6 +188,7 @@ pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs 
             trace_emit(mut tr, "error", "\"where\":\"request\",\"turn\":${std.text.show(turn)},\"status\":${std.text.show(r.status)},\"body\":${json_escape(clip_middle(r.error.clone(), 2000u64))}")
             break
         }
+        last_assistant_had_text = r.content.len() > 0u64
         if r.content.len() > 0u64 {
             trace_emit(mut tr, "assistant_content", "\"turn\":${std.text.show(turn)},\"content\":${json_escape(clip_middle(r.content.clone(), 4000u64))}")
         }

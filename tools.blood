@@ -191,11 +191,38 @@ pub fn tool_search(args: str) -> str needs { std.sys.Fs } {
     "{\"output\":${js},\"hits\":${hs}}"
 }
 
+/// Validates and renders a task checklist (0.0.94 sweet-checklist): every call replaces the list.
+pub fn tool_checklist(args: str) -> str {
+    let bytes = std.bytes.of_str(args)
+    let c = std.json.Cursor.new(bytes)
+    let res: str = try {
+        let todos = c.opt_field("todos")? ?? return err_json("checklist: todos must be an array of { text, status }. Example: tools.checklist({ todos: [{ text: \"Read the code\", status: \"in_progress\" }] })")
+        if !(todos.kind()? is .Array) { return err_json("checklist: todos must be an array of { text, status }") }
+        let out = ""
+        let done = 0u64
+        let total = 0u64
+        let it = todos
+        while it.next_elem()? is .Some(item) {
+            total += 1u64
+            let text = item.opt_str("text")? ?? ""
+            let status = item.opt_str("status")? ?? ""
+            if std.text.trim(text.clone()).len() == 0u64 { return err_json("checklist: todos[${std.text.show(total - 1u64)}].text must be a non-empty string") }
+            if status != "pending" && status != "in_progress" && status != "completed" { return err_json("checklist: todos[${std.text.show(total - 1u64)}].status is invalid; allowed values: pending | in_progress | completed") }
+            let mark = if status == "completed" { "[x]" } else if status == "in_progress" { "[~]" } else { "[ ]" }
+            if status == "completed" { done += 1u64 }
+            std.text.push(mut out, "${mark} ${text}\n")
+        }
+        "{\"output\":${json_escape(out.clone())},\"completed\":${std.text.show(done)},\"total\":${std.text.show(total)}}"
+    } catch { std.json.Bad { .. } => err_json("checklist: invalid JSON arguments") }
+    res
+}
+
 pub fn tool_dispatch(name: str, args: str) -> str needs { std.sys.Fs, std.sys.Process } {
     if name == "bash" { return tool_bash(args) }
     if name == "read" { return tool_read(args) }
     if name == "write" { return tool_write(args) }
     if name == "edit" { return tool_edit(args) }
     if name == "search" { return tool_search(args) }
+    if name == "checklist" { return tool_checklist(args) }
     err_json("unknown tool: ${name}")
 }

@@ -10,6 +10,19 @@ test "bash tool runs command and reports exit code" {
     }
 }
 
+test "checklist tool validates and renders todos" {
+    let r = tool_checklist(r#"{"todos":[{"text":"Read the code","status":"completed"},{"text":"Run tests","status":"in_progress"},{"text":"Write up","status":"pending"}]}"#)
+    assert r.contains("[x] Read the code")
+    assert r.contains("[~] Run tests")
+    assert r.contains("[ ] Write up")
+    assert r.contains("\"completed\":1")
+    assert r.contains("\"total\":3")
+    let bad = tool_checklist(r#"{"todos":[{"text":"x","status":"bogus"}]}"#)
+    assert bad.contains("is_error")
+    let empty = tool_checklist(r#"{"todos":[]}"#)
+    assert empty.contains("\"total\":0")
+}
+
 test "read write edit search tools work on a temp dir" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("sweetest")?
