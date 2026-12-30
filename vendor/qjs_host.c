@@ -11,12 +11,22 @@ extern int32_t blood_tool_call(const char *name, size_t name_len,
                                char *out, size_t out_cap);
 
 typedef struct {
+    char *name;
+    char *args;
+    int64_t ms;
+    int ok;
+    size_t out_len;
+} CallRec;
+
+typedef struct {
     JSRuntime *rt;
     JSContext *ctx;
     char *out;
     size_t out_len, out_cap;
     int64_t deadline_ms;
     int timed_out;
+    CallRec *calls;
+    size_t ncalls, calls_cap;
 } QjsHost;
 
 static int64_t now_ms(void) {
@@ -57,7 +67,32 @@ static JSValue js_text(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
     return JS_UNDEFINED;
 }
 
+static void calls_reset(QjsHost *h) {
+    for (size_t i = 0; i < h->ncalls; i++) { free(h->calls[i].name); free(h->calls[i].args); }
+    h->ncalls = 0;
+}
+
+static void calls_push(QjsHost *h, const char *name, const char *args, int64_t ms, int ok, size_t out_len) {
+    if (h->ncalls == h->calls_cap) {
+        size_t ncap = h->calls_cap ? h->calls_cap * 2 : 16;
+        CallRec *p = (CallRec *)realloc(h->calls, ncap * sizeof(CallRec));
+        if (!p) return;
+        h->calls = p; h->calls_cap = ncap;
+    }
+    CallRec *c = &h->calls[h->ncalls++];
+    c->name = strdup(name ? name : "");
+    c->args = strdup(args ? args : "");
+    c->ms = ms; c->ok = ok; c->out_len = out_len;
+}
+
+static int64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
 static JSValue js_call_tool(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    QjsHost *h = (QjsHost *)JS_GetContextOpaque(ctx);
     if (argc < 1) return JS_ThrowTypeError(ctx, "tool name required");
     const char *name = JS_ToCString(ctx, argv[0]);
     if (!name) return JS_EXCEPTION;
@@ -65,7 +100,12 @@ static JSValue js_call_tool(JSContext *ctx, JSValueConst this_val, int argc, JSV
     if (!args) { JS_FreeCString(ctx, name); return JS_EXCEPTION; }
     char *buf = (char *)malloc(1 << 20);
     if (!buf) { JS_FreeCString(ctx, name); JS_FreeCString(ctx, args); return JS_ThrowOutOfMemory(ctx); }
+    int64_t t0 = now_ns();
     int32_t n = blood_tool_call(name, strlen(name), args, strlen(args), buf, 1 << 20);
+    int64_t ms = (now_ns() - t0) / 1000000LL;
+    int ok = 1;
+    if (n >= 0 && strstr(buf, "\"is_error\":true") != NULL) ok = 0;
+    calls_push(h, name, args, ms, ok, n >= 0 ? (size_t)n : 0);
     JS_FreeCString(ctx, name);
     JS_FreeCString(ctx, args);
     if (n < 0) { free(buf); return JS_ThrowInternalError(ctx, "tool bridge failed"); }
@@ -100,6 +140,8 @@ void qjs_free(QjsHost *h) {
     if (!h) return;
     if (h->ctx) JS_FreeContext(h->ctx);
     if (h->rt) JS_FreeRuntime(h->rt);
+    calls_reset(h);
+    free(h->calls);
     free(h->out);
     free(h);
 }
@@ -122,6 +164,25 @@ static void json_escape(QjsHost *dst, const char *s, size_t n) {
     out_append(dst, "\"", 1);
 }
 
+// Appends ,"calls":[{"name":..,"ms":..,"ok":..,"args":..,"out_len":..}] to a JSON builder.
+static void append_calls(QjsHost *dst, QjsHost *h) {
+    if (h->ncalls == 0) { out_append(dst, ",\"calls\":[]", 12); return; }
+    out_append(dst, ",\"calls\":[", 10);
+    for (size_t i = 0; i < h->ncalls; i++) {
+        CallRec *c = &h->calls[i];
+        if (i) out_append(dst, ",", 1);
+        out_append(dst, "{\"name\":", 8);
+        json_escape(dst, c->name, strlen(c->name));
+        char tmp[96];
+        snprintf(tmp, sizeof tmp, ",\"ms\":%lld,\"ok\":%s,\"out_len\":%zu,\"args\":",
+                 (long long)c->ms, c->ok ? "true" : "false", c->out_len);
+        out_append(dst, tmp, strlen(tmp));
+        json_escape(dst, c->args, strlen(c->args));
+        out_append(dst, "}", 1);
+    }
+    out_append(dst, "]", 1);
+}
+
 // Evaluate code; writes a JSON object {"ok":bool,"output":str,"error":str} into out.
 // Returns bytes written (excluding NUL) or -1 on internal error.
 int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout_ms,
@@ -129,6 +190,7 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
     h->out_len = 0;
     if (h->out) h->out[0] = 0;
     h->timed_out = 0;
+    calls_reset(h);
     h->deadline_ms = timeout_ms ? now_ms() + (int64_t)timeout_ms : 0;
 
     // Wrap in async IIFE so top-level await works.
@@ -149,6 +211,7 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
         QjsHost tmp = {0};
         out_append(&tmp, "{\"ok\":false,\"error\":", 21);
         json_escape(&tmp, msg ? msg : "syntax error", msg ? strlen(msg) : 13);
+        append_calls(&tmp, h);
         out_append(&tmp, "}", 1);
         if (msg) JS_FreeCString(h->ctx, msg);
         JS_FreeValue(h->ctx, exc);
@@ -168,6 +231,7 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
         QjsHost tmp = {0};
         out_append(&tmp, "{\"ok\":false,\"error\":", 21);
         json_escape(&tmp, msg ? msg : "error", msg ? strlen(msg) : 5);
+        append_calls(&tmp, h);
         out_append(&tmp, "}", 1);
         if (msg) JS_FreeCString(h->ctx, msg);
         JS_FreeValue(h->ctx, exc);
@@ -183,7 +247,9 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
     while ((rc = JS_ExecutePendingJob(h->rt, &jobctx)) > 0) { }
     if (h->timed_out) {
         QjsHost tmp = {0};
-        out_append(&tmp, "{\"ok\":false,\"error\":\"timed out\"}", 30);
+        out_append(&tmp, "{\"ok\":false,\"error\":\"timed out\"", 29);
+        append_calls(&tmp, h);
+        out_append(&tmp, "}", 1);
         int32_t n = (int32_t)tmp.out_len;
         if ((size_t)n + 1 > out_cap) { free(tmp.out); JS_FreeValue(h->ctx, val); return -1; }
         memcpy(out, tmp.out, (size_t)n + 1);
@@ -198,12 +264,14 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
         const char *msg = JS_ToCString(h->ctx, exc);
         out_append(&tmp, "{\"ok\":false,\"error\":", 21);
         json_escape(&tmp, msg ? msg : "rejected", msg ? strlen(msg) : 8);
+        append_calls(&tmp, h);
         out_append(&tmp, "}", 1);
         if (msg) JS_FreeCString(h->ctx, msg);
         JS_FreeValue(h->ctx, exc);
     } else {
         out_append(&tmp, "{\"ok\":true,\"output\":", 20);
         json_escape(&tmp, h->out ? h->out : "", h->out_len);
+        append_calls(&tmp, h);
         out_append(&tmp, "}", 1);
     }
     JS_FreeValue(h->ctx, val);

@@ -1,0 +1,88 @@
+namespace sweetest
+
+/// Per-run JSONL tracer. One line per event, with seq, t_ms (elapsed since start), wall_ns.
+pub struct Tracer {
+    pub enabled: bool = false
+    pub path: str = ""
+    pub t0_ns: u64 = 0
+    pub seq: u64 = 0
+}
+
+/// Default log directory: $SWEETEST_LOG_DIR, else $HOME/.local/share/sweetest/logs, else "" (off).
+pub fn trace_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("SWEETEST_LOG") is .Some(v) { if v == "0" { return "" } }
+    if std.sys.Env.var("SWEETEST_LOG_DIR") is .Some(d) { if d.len() > 0u64 { return d } }
+    if std.sys.Env.var("HOME") is .Some(h) { return "${h}/.local/share/sweetest/logs" }
+    ""
+}
+
+pub fn trace_open(dir: str, mode: str) -> Tracer needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let tr = Tracer {}
+    if dir.len() == 0u64 { return tr }
+    let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { _ => false }
+    let wall = std.time.wall_ns()
+    let pid = std.sys.Process.pid()
+    let path = "${dir}/sweetest-${wall}-${std.text.show(pid)}-${mode}.jsonl"
+    let made = try { std.sys.Fs.write(path, std.bytes.of_str(""))?; true } catch { _ => false }
+    if !made { return tr }
+    tr.enabled = true
+    tr.path = path
+    tr.t0_ns = std.perf.now_ns()
+    tr
+}
+
+priv fn trace_append(path: str, line: str) needs { std.sys.Fs } {
+    let _ = try {
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(line))?
+        true
+    } catch { _ => false }
+}
+
+/// Emits one event: {"type":kind,"seq":N,"t_ms":elapsed,"wall_ns":now,<fields>}
+pub fn trace_emit(mut tr: Tracer, kind: str, fields: str) needs { std.sys.Fs, std.sys.Clock } {
+    if !tr.enabled { return }
+    let now = std.perf.now_ns()
+    let elapsed_ms = (now - tr.t0_ns) / 1000000u64
+    tr.seq += 1u64
+    let wall = std.time.wall_ns()
+    let line = "{\"type\":\"${kind}\",\"seq\":${std.text.show(tr.seq)},\"t_ms\":${std.text.show(elapsed_ms)},\"wall_ns\":${std.text.show(wall)},${fields}}\n"
+    trace_append(tr.path.clone(), line)
+}
+
+/// Appends one summary line to `<dir>/summary.jsonl` (aggregate stats per run).
+pub fn trace_append_summary(dir: str, line: str) needs { std.sys.Fs } {
+    if dir.len() == 0u64 { return }
+    trace_append("${dir}/summary.jsonl", line)
+}
+
+/// Milliseconds elapsed since the tracer started.
+pub fn trace_elapsed_ms(tr: Tracer) -> u64 {
+    if !tr.enabled { return 0u64 }
+    (std.perf.now_ns() - tr.t0_ns) / 1000000u64
+}
+
+pub fn trace_now_ms(tr: Tracer) -> u64 {
+    if !tr.enabled { return 0u64 }
+    (std.perf.now_ns() - tr.t0_ns) / 1000000u64
+}
+
+test "trace writes jsonl events in a temp dir" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("sweetest")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        let tr = trace_open(dir.clone(), "agent")
+        assert tr.enabled
+        trace_emit(mut tr, "trace_start", "\"mode\":\"agent\"")
+        trace_emit(mut tr, "user_prompt", "\"text\":\"hi\"")
+        let content = std.sys.Fs.read_text(tr.path.clone())?
+        assert content.contains("\"type\":\"trace_start\"")
+        assert content.contains("\"seq\":1")
+        assert content.contains("\"seq\":2")
+        assert content.contains("\"t_ms\":")
+        assert content.contains("\"text\":\"hi\"")
+        assert trace_elapsed_ms(tr) >= 0u64
+    }
+}

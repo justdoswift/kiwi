@@ -16,16 +16,20 @@ pub struct ToolCall {
 
 pub struct LlmReply {
     pub content: str = ""
+    pub reasoning: str = ""
     pub tool_calls: Vec<ToolCall> = []
     pub finish_reason: str = ""
     pub prompt_tokens: u64 = 0
     pub completion_tokens: u64 = 0
     pub status: u16 = 0
     pub error: str = ""
+    pub duration_ms: u64 = 0
+    pub ttft_ms: u64 = 0
 }
 
 priv struct Acc {
     content: str = ""
+    reasoning: str = ""
     calls: Vec<ToolCall> = []
     finish: str = ""
     prompt_tokens: u64 = 0
@@ -46,6 +50,7 @@ priv fn apply_chunk(mut acc: Acc, data: str) fails { std.json.Bad } {
             if ch.opt_str("finish_reason")? is .Some(fr) { acc.finish = fr }
             if ch.opt_field("delta")? is .Some(delta) {
                 if delta.opt_str("content")? is .Some(t) { std.text.push(mut acc.content, t) }
+                if delta.opt_str("reasoning_content")? is .Some(t) { std.text.push(mut acc.reasoning, t) }
                 if delta.opt_field("tool_calls")? is .Some(tcs) {
                     let tit = tcs
                     while tit.next_elem()? is .Some(tc) {
@@ -72,6 +77,7 @@ pub fn chat_stream(cfg: LlmConfig, body: str, on_delta: |str| -> bool) -> LlmRep
         .with_header("Accept", "text/event-stream")?
         .with_timeout(http.ClientTimeout.streaming())
         .with_max_response_bytes(64u64 * 1024u64 * 1024u64)
+    let t0 = std.perf.now_ns()
     let opened = http.Client.open(req)?
     let (status, _headers, handle) = http.OpenedResponse.into_parts(move opened)
     defer http.Client.close_body_quiet(move handle)
@@ -88,10 +94,13 @@ pub fn chat_stream(cfg: LlmConfig, body: str, on_delta: |str| -> bool) -> LlmRep
         }
         reply.error = err_body.to_str() ?? ""
         reply.finish_reason = "http_error"
+        reply.duration_ms = (std.perf.now_ns() - t0) / 1000000u64
         return reply
     }
     let parser = http.SseParser.new()
     let finished = false
+    let first_ms = 0u64
+    let got_first = false
     while !finished {
         let chunk = http.Client.read_body(mut handle, 65536u64)?
         let data = chunk.data
@@ -102,6 +111,7 @@ pub fn chat_stream(cfg: LlmConfig, body: str, on_delta: |str| -> bool) -> LlmRep
                 let ev = parser.step(data.view_of(), mut at)?
                 if ev is .Some(e) {
                     if e.data == "[DONE]" { more = false } else {
+                        if !got_first { got_first = true; first_ms = (std.perf.now_ns() - t0) / 1000000u64 }
                         try { apply_chunk(mut acc, e.data)? } catch { std.json.Bad { .. } => { } }
                     }
                 } else {
@@ -112,9 +122,12 @@ pub fn chat_stream(cfg: LlmConfig, body: str, on_delta: |str| -> bool) -> LlmRep
         if chunk.done { finished = true }
     }
     reply.content = acc.content
+    reply.reasoning = acc.reasoning
     reply.tool_calls = acc.calls
     reply.finish_reason = acc.finish
     reply.prompt_tokens = acc.prompt_tokens
     reply.completion_tokens = acc.completion_tokens
+    reply.duration_ms = (std.perf.now_ns() - t0) / 1000000u64
+    reply.ttft_ms = first_ms
     reply
 }

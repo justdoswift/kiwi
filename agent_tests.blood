@@ -1,0 +1,84 @@
+namespace sweetest
+
+priv fn agent_sse_line(data: str) -> str {
+    let s = "data: "
+    std.text.push(mut s, data)
+    std.text.push(mut s, "\n\n")
+    s
+}
+
+priv fn agent_find_trace(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let entries = std.sys.Fs.list(dir)?
+    for e in entries {
+        if e.name.ends_with(".jsonl") && e.name != "summary.jsonl" {
+            return std.sys.Fs.read_text("${dir}/${e.name}")?
+        }
+    }
+    ""
+}
+
+test "agent loop traces a tool turn into a temp dir" {
+    provide { std.sys.Host, Qjs } {
+        let t = std.test.TempDir.with_prefix("sweetest")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("SWEETEST_LOG_DIR", dir.clone())
+            provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+                let body1 = ""
+                std.text.push(mut body1, agent_sse_line(r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":null,"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"codemode","arguments":"{\"code\":\"const r = await tools.bash({command: \\\"echo hi\\\"}); text(r.output.trim())\"}"}}]}}]}"#))
+                std.text.push(mut body1, agent_sse_line(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#))
+                std.text.push(mut body1, "data: [DONE]\n\n")
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body1)
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let out = run_agent(cfg, "say hi", 1u64)?
+                assert out == ""
+            }
+        }
+        let summary = std.sys.Fs.read_text("${dir}/summary.jsonl")?
+        assert summary.contains("\"type\":\"session_summary\"")
+        assert summary.contains("\"turns\":1")
+        assert summary.contains("\"nested_tool_calls\":1")
+        assert summary.contains("\"tool_calls\":1")
+        let text = agent_find_trace(dir.clone())?
+        assert text.contains("\"type\":\"trace_start\"")
+        assert text.contains("\"type\":\"user_prompt\"")
+        assert text.contains("\"type\":\"turn_start\"")
+        assert text.contains("\"type\":\"request\"")
+        assert text.contains("\"ttft_ms\":")
+        assert text.contains("\"type\":\"tool_call_start\"")
+        assert text.contains("\"type\":\"tool_call_end\"")
+        assert text.contains("\"tool\":\"bash\"")
+        assert text.contains("\"type\":\"turn_end\"")
+        assert text.contains("\"type\":\"trace_end\"")
+        assert text.contains("\"elapsed_ms\":")
+    }
+}
+
+test "agent loop returns final content and traces request timing" {
+    provide { std.sys.Host, Qjs } {
+        let t = std.test.TempDir.with_prefix("sweetest")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("SWEETEST_LOG_DIR", dir.clone())
+            provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+                let body = ""
+                std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"done"}}]}"#))
+                std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":3}}"#))
+                std.text.push(mut body, "data: [DONE]\n\n")
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body)
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let out = run_agent(cfg, "hello", 3u64)?
+                assert out == "done"
+            }
+        }
+        let summary = std.sys.Fs.read_text("${dir}/summary.jsonl")?
+        assert summary.contains("\"turns\":1")
+        assert summary.contains("\"prompt_tokens\":20")
+        assert summary.contains("\"completion_tokens\":3")
+        let text = agent_find_trace(dir.clone())?
+        assert text.contains("\"type\":\"assistant_content\"")
+        assert text.contains("\"finish_reason\":\"stop\"")
+    }
+}

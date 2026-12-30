@@ -14,24 +14,92 @@ pub fn build_request_body(cfg: LlmConfig, messages_json: str, tools_json: str) -
     "{\"model\":${m},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":${mt},\"messages\":[${messages_json}],\"tools\":[${tools_json}]}"
 }
 
-pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs { http.Client, Qjs, std.sys.Stdio } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
-    let msgs: Vec<str> = []
-    let sys = json_escape(system_prompt())
-    msgs.push("{\"role\":\"system\",\"content\":${sys}}")
-    let up = json_escape(user_prompt)
-    msgs.push("{\"role\":\"user\",\"content\":${up}}")
+priv struct CallInfo {
+    name: str = ""
+    ms: u64 = 0
+    ok: bool = true
+    out_len: u64 = 0
+    args: str = ""
+}
+
+priv struct EvalInfo {
+    ok: bool = false
+    output: str = ""
+    error: str = ""
+    calls: Vec<CallInfo> = []
+}
+
+priv fn parse_eval(out: str) -> EvalInfo {
+    let info = EvalInfo {}
+    let bytes = std.bytes.of_str(out)
+    let c = std.json.Cursor.new(bytes)
+    let okp = try {
+        if c.opt_bool("ok")? is .Some(v) { info.ok = v }
+        if c.opt_str("output")? is .Some(v) { info.output = v }
+        if c.opt_str("error")? is .Some(v) { info.error = v }
+        if c.opt_field("calls")? is .Some(calls) {
+            let it = calls
+            while it.next_elem()? is .Some(el) {
+                let ci = CallInfo {}
+                if el.opt_str("name")? is .Some(v) { ci.name = v }
+                if el.opt_u64("ms")? is .Some(v) { ci.ms = v }
+                if el.opt_bool("ok")? is .Some(v) { ci.ok = v }
+                if el.opt_u64("out_len")? is .Some(v) { ci.out_len = v }
+                if el.opt_str("args")? is .Some(v) { ci.args = v }
+                info.calls.push(ci)
+            }
+        }
+        true
+    } catch { std.json.Bad { .. } => false }
+    info
+}
+
+pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
+    let log_dir = trace_dir()
+    let tr = trace_open(log_dir.clone(), "agent")
+    let sys_text = system_prompt()
     let tools_json = codemode_tool_json()
+    let cwd = std.sys.Fs.resolve(".") ?? ""
+    let argv = std.text.join(std.os.args(), " ")
+    trace_emit(mut tr, "trace_start", "\"mode\":\"agent\",\"version\":\"0.1.0\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
+    let msgs: Vec<str> = []
+    let sys = json_escape(sys_text.clone())
+    msgs.push("{\"role\":\"system\",\"content\":${sys}}")
+    let up = json_escape(user_prompt.clone())
+    msgs.push("{\"role\":\"user\",\"content\":${up}}")
+    trace_emit(mut tr, "user_prompt", "\"text\":${json_escape(user_prompt.clone())},\"chars\":${std.text.show(user_prompt.len())}")
     let h = Qjs.qjs_new(64u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return "error: qjs_new failed"
     defer Qjs.qjs_free(h)
     let turn = 0u64
     let final = ""
+    let total_prompt = 0u64
+    let total_completion = 0u64
+    let total_tool_calls = 0u64
+    let total_nested = 0u64
+    let total_nested_ms = 0u64
+    let total_tool_ms = 0u64
+    let total_request_ms = 0u64
+    let error_msg = ""
     while turn < max_turns {
         turn += 1u64
         let joined = std.text.join(msgs, ",")
-        let body = build_request_body(cfg, joined, tools_json)
+        let body = build_request_body(cfg, joined, tools_json.clone())
+        trace_emit(mut tr, "turn_start", "\"turn\":${std.text.show(turn)},\"messages\":${std.text.show(msgs.len())},\"request_chars\":${std.text.show(body.len())}")
         let r = chat_stream(cfg, body, |d: str| -> bool { d.len() >= 0u64 })?
+        total_request_ms += r.duration_ms
+        total_prompt += r.prompt_tokens
+        total_completion += r.completion_tokens
+        trace_emit(mut tr, "request", "\"turn\":${std.text.show(turn)},\"duration_ms\":${std.text.show(r.duration_ms)},\"ttft_ms\":${std.text.show(r.ttft_ms)},\"status\":${std.text.show(r.status)},\"finish_reason\":${json_escape(r.finish_reason.clone())},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)},\"content_chars\":${std.text.show(r.content.len())},\"reasoning_chars\":${std.text.show(r.reasoning.len())},\"tool_calls\":${std.text.show(r.tool_calls.len())},\"error\":${json_escape(r.error.clone())}")
         if r.status != 200u16 {
-            return "error: HTTP ${std.text.show(r.status)}: ${clip_middle(r.error.clone(), 2000u64)}"
+            error_msg = "HTTP ${std.text.show(r.status)}: ${clip_middle(r.error.clone(), 2000u64)}"
+            trace_emit(mut tr, "error", "\"where\":\"request\",\"turn\":${std.text.show(turn)},\"status\":${std.text.show(r.status)},\"body\":${json_escape(clip_middle(r.error.clone(), 2000u64))}")
+            break
+        }
+        if r.content.len() > 0u64 {
+            trace_emit(mut tr, "assistant_content", "\"turn\":${std.text.show(turn)},\"content\":${json_escape(clip_middle(r.content.clone(), 4000u64))}")
+        }
+        if r.reasoning.len() > 0u64 {
+            trace_emit(mut tr, "assistant_reasoning", "\"turn\":${std.text.show(turn)},\"reasoning\":${json_escape(clip_middle(r.reasoning.clone(), 4000u64))}")
         }
         if r.tool_calls.len() == 0u64 {
             final = r.content.clone()
@@ -52,17 +120,44 @@ pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs 
         }
         msgs.push(asst)
         for tc in r.tool_calls {
+            total_tool_calls += 1u64
             let code = arg_str(tc.arguments.clone(), "code") ?? ""
+            trace_emit(mut tr, "tool_call_start", "\"turn\":${std.text.show(turn)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"code\":${json_escape(clip_middle(code.clone(), 8000u64))}")
+            let t_tool = std.perf.now_ns()
             let out = if tc.name == "codemode" {
                 eval_js(h, code, 600000u32)?
             } else {
                 "{\"ok\":false,\"error\":\"unknown tool\"}"
             }
-            let clipped = clip_middle(out, 60000u64)
+            let tool_ms = (std.perf.now_ns() - t_tool) / 1000000u64
+            total_tool_ms += tool_ms
+            let ei = parse_eval(out.clone())
+            let nested_str = ""
+            let n_i = 0u64
+            for ci in ei.calls {
+                total_nested += 1u64
+                total_nested_ms += ci.ms
+                if n_i > 0u64 { std.text.push(mut nested_str, ",") }
+                n_i += 1u64
+                let oks = if ci.ok { "true" } else { "false" }
+                std.text.push(mut nested_str, "{\"tool\":${json_escape(ci.name.clone())},\"ms\":${std.text.show(ci.ms)},\"ok\":${oks},\"out_len\":${std.text.show(ci.out_len)},\"args\":${json_escape(clip_middle(ci.args.clone(), 1000u64))}}")
+            }
+            let oks = if ei.ok { "true" } else { "false" }
+            trace_emit(mut tr, "tool_call_end", "\"turn\":${std.text.show(turn)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"duration_ms\":${std.text.show(tool_ms)},\"ok\":${oks},\"output_chars\":${std.text.show(ei.output.len())},\"error\":${json_escape(clip_middle(ei.error.clone(), 2000u64))},\"nested\":[${nested_str}]")
+            let content = if ei.ok { ei.output.clone() } else { "{\"ok\":false,\"error\":${json_escape(clip_middle(ei.error.clone(), 2000u64))}}" }
+            let clipped = clip_middle(content, 60000u64)
             let oc = json_escape(clipped)
             let cid = json_escape(tc.id.clone())
             msgs.push("{\"role\":\"tool\",\"tool_call_id\":${cid},\"content\":${oc}}")
         }
+        trace_emit(mut tr, "turn_end", "\"turn\":${std.text.show(turn)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)}")
     }
+    let elapsed = trace_elapsed_ms(tr)
+    trace_emit(mut tr, "trace_end", "\"elapsed_ms\":${std.text.show(elapsed)},\"turns\":${std.text.show(turn)},\"requests\":${std.text.show(turn)},\"tool_calls\":${std.text.show(total_tool_calls)},\"nested_tool_calls\":${std.text.show(total_nested)},\"request_ms\":${std.text.show(total_request_ms)},\"tool_ms\":${std.text.show(total_tool_ms)},\"nested_ms\":${std.text.show(total_nested_ms)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}")
+    if tr.enabled {
+        let summary = "{\"type\":\"session_summary\",\"mode\":\"agent\",\"trace_file\":${json_escape(tr.path.clone())},\"model\":${json_escape(cfg.model.clone())},\"elapsed_ms\":${std.text.show(elapsed)},\"turns\":${std.text.show(turn)},\"requests\":${std.text.show(turn)},\"tool_calls\":${std.text.show(total_tool_calls)},\"nested_tool_calls\":${std.text.show(total_nested)},\"request_ms\":${std.text.show(total_request_ms)},\"tool_ms\":${std.text.show(total_tool_ms)},\"nested_ms\":${std.text.show(total_nested_ms)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}}\n"
+        trace_append_summary(log_dir.clone(), summary)
+    }
+    if error_msg.len() > 0u64 { return "error: ${error_msg}" }
     final
 }
