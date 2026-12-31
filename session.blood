@@ -31,3 +31,21 @@ pub fn session_save(path: str, msgs: Vec<str>) -> bool needs { std.sys.Fs } {
     std.text.push(mut body, "\n")
     try { std.sys.Fs.write(path.clone(), std.bytes.of_str(body))?; true } catch { _ => false }
 }
+
+/// Newest saved session id in dir ("" when none).
+pub fn session_latest(dir: str) -> str needs { std.sys.Process } {
+    let c = std.sys.command("/bin/ls")
+    std.sys.arg(mut c, "-1t")
+    std.sys.arg(mut c, dir.clone())
+    std.sys.timeout(mut c, 3000000000u64)
+    let o = try { std.sys.Process.run_status(c)? } catch { _ => return "" }
+    for line in std.text.lines(o.stdout.clone()) {
+        let nm = std.text.trim(line.clone())
+        if nm.len() == 0u64 || nm.starts_with(".") { continue }
+        if nm.ends_with(".jsonl") {
+            let n = nm.len()
+            return nm[0u64..n - 6u64].clone()
+        }
+    }
+    ""
+}

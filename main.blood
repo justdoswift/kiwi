@@ -70,16 +70,16 @@ pub fn eval_js(h: QjsHandle, code: str, timeout_ms: u32) -> str needs { Qjs } fa
 }
 
 pub fn version_text() -> str {
-    "sweetest 0.0.6"
+    "sweetest 0.0.7"
 }
 
 pub fn help_text() -> str {
-    let s = "sweetest 0.0.6 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
+    let s = "sweetest 0.0.7 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
     std.text.push(mut s, "Usage:\n")
     std.text.push(mut s, "  sweetest agent [--session <id>] [--resume <id>] [--max-turns N] <prompt> [max_turns]\n")
     std.text.push(mut s, "  sweetest chat <prompt>\n")
     std.text.push(mut s, "  sweetest repl\n")
-    std.text.push(mut s, "  sweetest tui\n")
+    std.text.push(mut s, "  sweetest tui [--continue [session_id]] [--session <id>] [--resume <id>] [--max-turns N]\n")
     std.text.push(mut s, "  sweetest sessions\n")
     std.text.push(mut s, "  sweetest skills\n")
     std.text.push(mut s, "  sweetest serve --stdio\n")
@@ -97,6 +97,7 @@ pub fn help_text() -> str {
     std.text.push(mut s, "Agent flags:\n")
     std.text.push(mut s, "  --session <id>   Save this run under session <id> (continues it if it exists)\n")
     std.text.push(mut s, "  --resume <id>    Continue an existing session\n")
+    std.text.push(mut s, "  --continue [id]  Continue the given session, or the latest session when id is omitted\n")
     std.text.push(mut s, "  --max-turns N    Turn limit (default unlimited; a trailing numeric argument also works)\n\n")
     std.text.push(mut s, "Environment:\n")
     std.text.push(mut s, "  SWEETEST_BASE_URL / SWEETEST_API_KEY / SWEETEST_MODEL   OpenAI-compatible endpoint (default http://127.0.0.1:3425/v1, magpie, openkodo/deepseek-v4.1-flash-1214)\n")
@@ -118,7 +119,7 @@ fn ensure_session_dir(dir: str) needs { std.sys.Fs } {
     let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false }
 }
 
-pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError, std.Malformed, http.ClientError, http.InvalidHeader, http.BadReply } {
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError, std.Malformed, http.ClientError, http.InvalidHeader, http.BadReply } {
     let raw_args = std.os.args()
     let args: Vec<str> = []
     if raw_args.len() == 0u64 {
@@ -192,10 +193,19 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
                 i += 1u64
                 if i < args.len() { session_id = args[i].clone() }
                 if a == "--resume" { resume = true }
+            } else if a == "--continue" {
+                resume = true
+                if i + 1u64 < args.len() && !args[i + 1u64].starts_with("--") {
+                    i += 1u64
+                    session_id = args[i].clone()
+                }
             } else if a.starts_with("--session=") {
                 session_id = a[10u64..a.len()].clone()
             } else if a.starts_with("--resume=") {
                 session_id = a[9u64..a.len()].clone()
+                resume = true
+            } else if a.starts_with("--continue=") {
+                session_id = a[11u64..a.len()].clone()
                 resume = true
             } else if a == "--max-turns" {
                 i += 1u64
@@ -210,6 +220,13 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
         }
         let sdir = session_dir()
         ensure_session_dir(sdir.clone())
+        if resume && session_id.len() == 0u64 && sdir.len() > 0u64 {
+            session_id = session_latest(sdir.clone())
+            if session_id.len() == 0u64 {
+                std.sys.Stdio.eprintln("没有可恢复的会话")
+                return
+            }
+        }
         let sid = if session_id.len() > 0u64 { session_id.clone() } else { session_new_id() }
         let spath = if sdir.len() > 0u64 { session_path(sdir.clone(), sid.clone()) } else { "" }
         if resume && spath.len() > 0u64 && session_load(spath.clone()).len() == 0u64 {

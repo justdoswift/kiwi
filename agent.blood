@@ -235,7 +235,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     } else { subagent_system_prompt() }
     let tools_json = tools_json_for(depth)
     let argv = std.text.join(std.os.args(), " ")
-    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.6\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
+    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.7\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
     let msgs: Vec<str> = []
     let resumed_n = 0u64
     if session_path.len() > 0u64 {
@@ -349,6 +349,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                 let reason = if empty_stream { "empty finish_reason" } else if r.status == 0u16 { "transport_error" } else { "http ${std.text.show(r.status)}" }
                 if attempt < max_attempts {
                     trace_emit(mut tr, "stream_retry", "\"turn\":${std.text.show(turn)},\"attempt\":${std.text.show(attempt)},\"reason\":\"${reason}\"")
+                    let _ = on_event("retry", "\"attempt\":${std.text.show(attempt)},\"reason\":\"${reason}\"")
                     std.time.sleep(std.time.millis((retry_base_ms * attempt).to_i64()))
                     continue
                 }
@@ -387,7 +388,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
             msgs.push("{\"role\":\"assistant\",\"content\":${acf}}")
             if session_path.len() > 0u64 { let _ = session_save(session_path.clone(), msgs.clone()) }
             final = r.content.clone()
-            let _ = on_event("turn.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)},\"duration_ms\":${std.text.show(r.duration_ms)},\"ttft_ms\":${std.text.show(r.ttft_ms)}")
+            let _ = on_event("turn.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)},\"total_tokens\":${std.text.show(r.total_tokens)},\"reasoning_tokens\":${std.text.show(r.reasoning_tokens)},\"duration_ms\":${std.text.show(r.duration_ms)},\"ttft_ms\":${std.text.show(r.ttft_ms)},\"first_output_ms\":${std.text.show(r.first_output_ms)},\"first_reason_ms\":${std.text.show(r.first_reason_ms)},\"first_text_ms\":${std.text.show(r.first_text_ms)},\"flow_ms\":${std.text.show(r.flow_ms)}")
             break
         }
         let calls = ""
@@ -479,7 +480,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
         }
         if error_msg.len() > 0u64 { break }
         trace_emit(mut tr, "turn_end", "\"turn\":${std.text.show(turn)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)}")
-        let _ = on_event("turn.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)},\"duration_ms\":${std.text.show(r.duration_ms)},\"ttft_ms\":${std.text.show(r.ttft_ms)}")
+        let _ = on_event("turn.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)},\"total_tokens\":${std.text.show(r.total_tokens)},\"reasoning_tokens\":${std.text.show(r.reasoning_tokens)},\"duration_ms\":${std.text.show(r.duration_ms)},\"ttft_ms\":${std.text.show(r.ttft_ms)},\"first_output_ms\":${std.text.show(r.first_output_ms)},\"first_reason_ms\":${std.text.show(r.first_reason_ms)},\"first_text_ms\":${std.text.show(r.first_text_ms)},\"flow_ms\":${std.text.show(r.flow_ms)}")
         if session_path.len() > 0u64 { let _ = session_save(session_path.clone(), msgs.clone()) }
     }
     let elapsed = trace_elapsed_ms(tr)

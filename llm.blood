@@ -25,6 +25,17 @@ pub struct LlmReply {
     pub error: str = ""
     pub duration_ms: u64 = 0
     pub ttft_ms: u64 = 0
+    pub total_tokens: u64 = 0
+    pub reasoning_tokens: u64 = 0
+    pub first_output_ms: u64 = 0
+    pub first_reason_ms: u64 = 0
+    pub first_text_ms: u64 = 0
+    pub flow_ms: u64 = 0
+}
+
+priv struct StreamMark {
+    at_ns: u64 = 0u64
+    len: u64 = 0u64
 }
 
 priv struct Acc {
@@ -34,6 +45,8 @@ priv struct Acc {
     finish: str = ""
     prompt_tokens: u64 = 0
     completion_tokens: u64 = 0
+    total_tokens: u64 = 0
+    reasoning_tokens: u64 = 0
 }
 
 /// Applies one `choices[0].delta` chunk (OpenAI streaming format) to `acc`.
@@ -43,6 +56,13 @@ priv fn apply_chunk(mut acc: Acc, data: str) fails { std.json.Bad } {
     if c.opt_field("usage")? is .Some(u) {
         if u.opt_u64("prompt_tokens")? is .Some(n) { acc.prompt_tokens = n }
         if u.opt_u64("completion_tokens")? is .Some(n) { acc.completion_tokens = n }
+        if u.opt_u64("total_tokens")? is .Some(n) { acc.total_tokens = n }
+        if u.opt_field("completion_tokens_details")? is .Some(d) {
+            if d.opt_u64("reasoning_tokens")? is .Some(n) { acc.reasoning_tokens = n }
+        }
+        if acc.reasoning_tokens == 0u64 {
+            if u.opt_u64("reasoning_tokens")? is .Some(n) { acc.reasoning_tokens = n }
+        }
     }
     if c.opt_field("choices")? is .Some(choices) {
         let it = choices
@@ -66,6 +86,36 @@ priv fn apply_chunk(mut acc: Acc, data: str) fails { std.json.Bad } {
             }
         }
     }
+}
+
+priv fn acc_args_len(acc: Acc) -> u64 {
+    let n = 0u64
+    for tc in acc.calls { n += tc.arguments.len() }
+    n
+}
+
+/// Sweet/Magpie contentFlow: time between a tenth and nine tenths of the streamed bytes,
+/// spread over the whole content; 0 when fewer than two timed points.
+priv fn marks_flow_ms(marks: Vec<StreamMark>) -> u64 {
+    let n = marks.len()
+    if n == 0u64 { return 0u64 }
+    let total = marks[n - 1u64].len
+    if total == 0u64 { return 0u64 }
+    let tenth = (total + 9u64) / 10u64
+    let nine = (total * 9u64 + 9u64) / 10u64
+    let t10 = 0u64
+    let t90 = 0u64
+    let got10 = false
+    let got90 = false
+    let i = 0u64
+    while i < n {
+        let len = marks[i].len
+        if !got10 && len >= tenth { t10 = marks[i].at_ns; got10 = true }
+        if len >= nine { t90 = marks[i].at_ns; got90 = true; break }
+        i += 1u64
+    }
+    if !got10 || !got90 || t90 <= t10 { return 0u64 }
+    (t90 - t10) * 5u64 / 4u64 / 1000000u64
 }
 
 /// Streams one chat completion over SSE. \`on_delta\` sees each content delta; return false to stop early.
@@ -188,6 +238,14 @@ priv fn llm_stream_core(cfg: LlmConfig, body: str, sink: std.sync.Sink<str>) -> 
     let finished = false
     let first_ms = 0u64
     let got_first = false
+    let first_out_ms = 0u64
+    let got_out = false
+    let first_reason_ms = 0u64
+    let got_reason = false
+    let first_text_ms = 0u64
+    let got_text = false
+    let marks: Vec<StreamMark> = []
+    let cum_bytes = 0u64
     while !finished {
         let chunk = http.Client.read_body(mut handle, 65536u64)?
         let data = chunk.data
@@ -201,7 +259,20 @@ priv fn llm_stream_core(cfg: LlmConfig, body: str, sink: std.sync.Sink<str>) -> 
                         if !got_first { got_first = true; first_ms = (std.perf.now_ns() - t0) / 1000000u64 }
                         let before_len = acc.content.len()
                         let before_len_r = acc.reasoning.len()
+                        let before_args = acc_args_len(acc)
                         try { apply_chunk(mut acc, e.data)? } catch { std.json.Bad { .. } => { } }
+                        let after_len = acc.content.len()
+                        let after_len_r = acc.reasoning.len()
+                        let after_args = acc_args_len(acc)
+                        if after_len > before_len || after_len_r > before_len_r || after_args > before_args {
+                            let rel_ns = std.perf.now_ns() - t0
+                            let rel_ms = rel_ns / 1000000u64
+                            if !got_out { got_out = true; first_out_ms = rel_ms }
+                            if after_len_r > before_len_r && !got_reason { got_reason = true; first_reason_ms = rel_ms }
+                            if after_len > before_len && !got_text { got_text = true; first_text_ms = rel_ms }
+                            cum_bytes += (after_len - before_len) + (after_len_r - before_len_r) + (after_args - before_args)
+                            marks.push(StreamMark { at_ns: rel_ns, len: cum_bytes })
+                        }
                         if acc.reasoning.len() > before_len_r {
                             let rdelta = acc.reasoning[before_len_r..acc.reasoning.len()].clone()
                             let _ = sink.try_send("R${rdelta}")
@@ -226,5 +297,11 @@ priv fn llm_stream_core(cfg: LlmConfig, body: str, sink: std.sync.Sink<str>) -> 
     reply.completion_tokens = acc.completion_tokens
     reply.duration_ms = (std.perf.now_ns() - t0) / 1000000u64
     reply.ttft_ms = first_ms
+    reply.total_tokens = acc.total_tokens
+    reply.reasoning_tokens = acc.reasoning_tokens
+    reply.first_output_ms = first_out_ms
+    reply.first_reason_ms = first_reason_ms
+    reply.first_text_ms = first_text_ms
+    reply.flow_ms = marks_flow_ms(marks)
     reply
 }
