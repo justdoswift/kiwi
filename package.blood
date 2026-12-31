@@ -1,6 +1,6 @@
 Package {
     name: "kiwi"
-    version: "0.0.11"
+    version: "0.0.12"
     entry: "kiwi.main"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
@@ -14,7 +14,7 @@ Package {
         Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
     ffi: Ffi {
-        symbols: ["qjs_new", "qjs_free", "qjs_eval", "blood_tool_call", "blood_exe_path"]
+        symbols: ["qjs_new", "qjs_free", "qjs_eval", "blood_tool_call", "blood_exe_path", "blood_stdin_readline"]
         common: Link {
             c_sources: ["vendor/qjs_host.c", "vendor/quickjs/quickjs.c", "vendor/quickjs/libregexp.c", "vendor/quickjs/libunicode.c", "vendor/quickjs/cutils.c", "vendor/quickjs/dtoa.c"]
             include_dirs: ["vendor/quickjs"]

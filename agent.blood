@@ -222,7 +222,7 @@ pub fn run_agent_ex(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64
 /// Runs the agent and reports structured events to on_event(kind, data).
 /// For kind "text.delta" data is the raw content delta; otherwise data is a JSON object body (no braces).
 pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64, session_path: str, on_event: |str, str| -> bool) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
-    run_agent_ex_sink_att(cfg, user_prompt, "", max_turns, depth, session_path, on_event)?
+    run_agent_ex_sink_att(cfg, user_prompt, "", max_turns, depth, session_path, on_event, { => "" })?
 }
 
 /// Runs up to 3 subagent tasks concurrently as child kiwi processes (each with its own
@@ -315,7 +315,7 @@ pub fn run_parallel_subagents(cfg: LlmConfig, tasks: Vec<SubTask>, budget_sec: u
 
 /// Like [[run_agent_ex_sink]] but appends pre-built OpenAI content blocks (comma-separated JSON, e.g.
 /// image_url entries) after the text part of the user message.
-pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str, max_turns: u64, depth: u64, session_path: str, on_event: |str, str| -> bool) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
+pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str, max_turns: u64, depth: u64, session_path: str, on_event: |str, str| -> bool, poll_steer: || -> str) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
     let is_sub = depth > 0u64 || cfg.role.len() > 0u64
     let log_dir = trace_dir()
     let mode = if is_sub { "subagent" } else { "agent" }
@@ -339,7 +339,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     }
     let tools_json = if is_sub { "[${codemode_tool_json()}]" } else { tools_json_for(depth) }
     let argv = std.text.join(std.os.args(), " ")
-    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.11\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
+    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.12\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
     let msgs: Vec<str> = []
     let resumed_n = 0u64
     if session_path.len() > 0u64 {
@@ -387,9 +387,26 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     let last_prompt_tokens = 0u64
     let silent_turns = 0u64
     let reminder_on = env_or("KIWI_PROGRESS_REMINDER", "1") != "0"
+    let pending_steer: Vec<str> = []
     // max_turns == 0 means no turn limit (time budget is the guard, as in Sweet).
     while max_turns == 0u64 || turn < max_turns {
         turn += 1u64
+        // Inject steered user messages queued while the previous turn/tool ran.
+        let st_i = 0u64
+        while st_i < pending_steer.len() {
+            msgs.push(pending_steer[st_i].clone())
+            trace_emit(mut tr, "user_steer", "\"turn\":${std.text.show(turn)}")
+            let _ = on_event("user.steer", "\"turn\":${std.text.show(turn)}")
+            st_i += 1u64
+        }
+        std.Vec.clear(mut pending_steer)
+        let st_p = poll_steer()
+        while st_p.len() > 0u64 {
+            msgs.push(st_p.clone())
+            trace_emit(mut tr, "user_steer", "\"turn\":${std.text.show(turn)}")
+            let _ = on_event("user.steer", "\"turn\":${std.text.show(turn)}")
+            st_p = poll_steer()
+        }
         if compact_at > 0u64 && last_prompt_tokens >= compact_at {
             let before = std.text.join(msgs, ",").len()
             let n = compact_tool_messages(mut msgs, 16u64, compact_tool_chars)
@@ -440,7 +457,11 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
             r = try {
                 chat_stream_ev(cfg, body.clone(), |k: str, d: str| -> bool {
                     if k == "reasoning" { on_event("thinking.delta", d) }
-                    else if k == "tick" { on_event("tick", "") }
+                    else if k == "tick" {
+                        let ps = poll_steer()
+                        if ps.len() > 0u64 { pending_steer.push(ps.clone()) }
+                        on_event("tick", "")
+                    }
                     else { on_event("text.delta", d) }
                 })?
             } catch {
@@ -495,9 +516,32 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
         if r.tool_calls.len() == 0u64 {
             let acf = json_escape(r.content.clone())
             msgs.push("{\"role\":\"assistant\",\"content\":${acf}}")
+            let _ = on_event("turn.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)},\"total_tokens\":${std.text.show(r.total_tokens)},\"reasoning_tokens\":${std.text.show(r.reasoning_tokens)},\"duration_ms\":${std.text.show(r.duration_ms)},\"ttft_ms\":${std.text.show(r.ttft_ms)},\"first_output_ms\":${std.text.show(r.first_output_ms)},\"first_reason_ms\":${std.text.show(r.first_reason_ms)},\"first_text_ms\":${std.text.show(r.first_text_ms)},\"flow_ms\":${std.text.show(r.flow_ms)}")
+            // A steered message may have arrived during streaming: continue the run.
+            let had_steer = false
+            let p_i = 0u64
+            while p_i < pending_steer.len() {
+                msgs.push(pending_steer[p_i].clone())
+                trace_emit(mut tr, "user_steer", "\"turn\":${std.text.show(turn)}")
+                let _ = on_event("user.steer", "\"turn\":${std.text.show(turn)}")
+                p_i += 1u64
+                had_steer = true
+            }
+            std.Vec.clear(mut pending_steer)
+            let st_f = poll_steer()
+            while st_f.len() > 0u64 {
+                msgs.push(st_f.clone())
+                trace_emit(mut tr, "user_steer", "\"turn\":${std.text.show(turn)}")
+                let _ = on_event("user.steer", "\"turn\":${std.text.show(turn)}")
+                had_steer = true
+                st_f = poll_steer()
+            }
+            if had_steer {
+                if session_path.len() > 0u64 { let _ = session_save(session_path.clone(), msgs.clone()) }
+                continue
+            }
             if session_path.len() > 0u64 { let _ = session_save(session_path.clone(), msgs.clone()) }
             final = r.content.clone()
-            let _ = on_event("turn.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)},\"total_tokens\":${std.text.show(r.total_tokens)},\"reasoning_tokens\":${std.text.show(r.reasoning_tokens)},\"duration_ms\":${std.text.show(r.duration_ms)},\"ttft_ms\":${std.text.show(r.ttft_ms)},\"first_output_ms\":${std.text.show(r.first_output_ms)},\"first_reason_ms\":${std.text.show(r.first_reason_ms)},\"first_text_ms\":${std.text.show(r.first_text_ms)},\"flow_ms\":${std.text.show(r.flow_ms)}")
             break
         }
         let calls = ""

@@ -6,9 +6,53 @@
 #include <stdint.h>
 #include <time.h>
 #include <unistd.h>
+#include <poll.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
+
+// Line reader for serve --stdio. A single static buffer is shared by the main
+// request loop and the steer poller that runs inside handle_request, so no
+// bytes are lost between them.
+static char g_inbuf[262144];
+static size_t g_inlen = 0;
+
+// Reads one newline-terminated line from stdin into out (newline stripped).
+// timeout_ms < 0 blocks until a line or EOF; 0 polls without blocking.
+// Returns 1 when a line was read, 0 on timeout, -1 on EOF.
+int32_t blood_stdin_readline(int32_t timeout_ms, char *out, size_t out_cap) {
+    for (;;) {
+        for (size_t i = 0; i < g_inlen; i++) {
+            if (g_inbuf[i] == '\n') {
+                size_t n = i < out_cap - 1 ? i : out_cap - 1;
+                memcpy(out, g_inbuf, n);
+                out[n] = 0;
+                if (n > 0 && out[n - 1] == '\r') { out[n - 1] = 0; n -= 1; }
+                size_t rest = g_inlen - (i + 1);
+                memmove(g_inbuf, g_inbuf + i + 1, rest);
+                g_inlen = rest;
+                return (int32_t)n;
+            }
+        }
+        if (g_inlen >= sizeof(g_inbuf) - 1) {
+            size_t n = sizeof(g_inbuf) - 1 < out_cap - 1 ? sizeof(g_inbuf) - 1 : out_cap - 1;
+            memcpy(out, g_inbuf, n);
+            out[n] = 0;
+            g_inlen = 0;
+            return (int32_t)n;
+        }
+        struct pollfd pfd;
+        pfd.fd = 0;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, timeout_ms);
+        if (pr == 0) return 0;
+        if (pr < 0) return -1;
+        ssize_t r = read(0, g_inbuf + g_inlen, sizeof(g_inbuf) - 1 - g_inlen);
+        if (r <= 0) return -1;
+        g_inlen += (size_t)r;
+    }
+}
 
 // Writes the current executable's absolute path into out (NUL-terminated); returns length or -1.
 int32_t blood_exe_path(char *out, size_t out_cap) {

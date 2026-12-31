@@ -128,6 +128,69 @@ fn repo_name_of(cwd: str) -> str needs { std.sys.Fs } {
     ""
 }
 
+/// Reads one line from stdin via the shared C line reader (see vendor/qjs_host.c).
+fn serve_readline(timeout_ms: i32) -> str needs { Qjs } {
+    let out = Vec.filled<u8>(65536, 0u8)
+    let n = Qjs.blood_stdin_readline(timeout_ms, mut out.items.slice_mut(0, 65536))
+    if n <= 0 { return "" }
+    std.text.from_utf8_slice(out.view_of()[0..n.to_u64()]) ?? ""
+}
+
+/// Polls stdin without blocking while an agent run is in flight. A
+/// session.steer request is acknowledged at once and its prompt queued as a
+/// user message; ping is answered; anything else is told the process is busy.
+fn serve_poll_steer(mut steers: Vec<str>) -> bool needs { Qjs, std.sys.Stdio, std.sys.Fs } {
+    let got = false
+    let more = true
+    while more {
+        let raw = serve_readline(0)
+        if raw.len() == 0u64 { more = false } else {
+            let t = std.text.trim(raw.clone())
+            if t.len() > 0u64 {
+                let bytes = std.bytes.of_str(t.clone())
+                let c = std.json.Cursor.new(bytes)
+                let id = try { c.opt_u64("id")? ?? 0u64 } catch { _ => 0u64 }
+                let method = try { c.opt_str("method")? ?? "" } catch { _ => "" }
+                let idt = std.text.show(id)
+                if method == "session.steer" {
+                    let prompt = try { c.opt_str("prompt")? ?? "" } catch { _ => "" }
+                    if prompt.len() == 0u64 {
+                        serve_write("{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"empty prompt\"}")
+                    } else {
+                        let imgs = try { c.opt_str("images")? ?? "" } catch { _ => "" }
+                        let image_blocks = ""
+                        if imgs.len() > 0u64 {
+                            for ip in std.text.lines(imgs.clone()) {
+                                let p = std.text.trim(ip.clone())
+                                if p.len() > 0u64 {
+                                    let blk = image_data_block(p.clone())
+                                    if blk.len() > 0u64 {
+                                        if image_blocks.len() > 0u64 { std.text.push(mut image_blocks, ",") }
+                                        std.text.push(mut image_blocks, blk.clone())
+                                    }
+                                }
+                            }
+                        }
+                        let up = json_escape(prompt.clone())
+                        if image_blocks.len() > 0u64 {
+                            steers.push("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${up}},${image_blocks}]}")
+                        } else {
+                            steers.push("{\"role\":\"user\",\"content\":${up}}")
+                        }
+                        serve_write("{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"queued\":true}}")
+                        got = true
+                    }
+                } else if method == "ping" {
+                    serve_write("{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":\"pong\"}")
+                } else {
+                    serve_write("{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"busy\"}")
+                }
+            }
+        }
+    }
+    got
+}
+
 /// Handles one request line and returns one response line (without newline).
 fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, LlmPump } {
     let bytes = std.bytes.of_str(line.clone())
@@ -179,7 +242,7 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
         let joined = std.text.join(lines, ",")
         return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":[${joined}]}"
     }
-    if method == "session.send" {
+    if method == "session.send" || method == "session.steer" {
         if !valid_session_id(sid.clone()) { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"bad session id\"}" }
         let prompt = try { c.opt_str("prompt")? ?? "" } catch { _ => "" }
         if prompt.len() == 0u64 { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"empty prompt\"}" }
@@ -208,7 +271,11 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
                 }
             }
         }
-        let out = try { run_agent_ex_sink_att(cfg, prompt, image_blocks, max_turns, 0u64, path.clone(), |kind: str, data: str| -> bool { serve_emit(kind, data); true })? } catch { _ => "error: agent failed" }
+        let steers: Vec<str> = []
+        let out = try { run_agent_ex_sink_att(cfg, prompt, image_blocks, max_turns, 0u64, path.clone(), |kind: str, data: str| -> bool { serve_emit(kind, data); true }, { =>
+            let _ = serve_poll_steer(mut steers)
+            if steers.len() > 0u64 { try { steers.remove(0u64)? } catch { _ => "" } } else { "" }
+        })? } catch { _ => "error: agent failed" }
         return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"session\":${json_escape(sid.clone())},\"text\":${json_escape(out.clone())}}}"
     }
     "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"unknown method\"}"
@@ -219,30 +286,14 @@ pub fn serve_main() -> u8 needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, 
     let vt = version_text()
     let vn = if vt.len() > 5u64 { vt[5u64..vt.len()].clone() } else { vt.clone() }
     serve_write("{\"type\":\"ready\",\"version\":\"${vn}\"}")
-    let pending = ""
     let running = true
     while running {
-        let b = std.bytes.Bytes.new()
-        let n = try { std.sys.Stdio.read_in(mut b)? } catch { _ => 0u64 }
-        if n == 0u64 { break }
-        let chunk = b.to_str() ?? ""
-        std.text.push(mut pending, chunk.clone())
-        let more = true
-        while more {
-            let nl = pending.len()
-            let i = 0u64
-            while i < pending.len() {
-                if pending.byte(i) == 10u8 { nl = i; i = pending.len() } else { i += 1u64 }
-            }
-            if nl >= pending.len() { more = false } else {
-                let raw = pending[0u64..nl].clone()
-                pending = pending[nl + 1u64..pending.len()].clone()
-                let t = std.text.trim(raw.clone())
-                if t.len() > 0u64 {
-                    let resp = handle_request(t.clone())
-                    serve_write(resp)
-                }
-            }
+        let raw = serve_readline(-1)
+        if raw.len() == 0u64 { break }
+        let t = std.text.trim(raw.clone())
+        if t.len() > 0u64 {
+            let resp = handle_request(t.clone())
+            serve_write(resp)
         }
     }
     0
