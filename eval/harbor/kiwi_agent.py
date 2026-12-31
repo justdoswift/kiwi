@@ -46,7 +46,7 @@ class KiwiAgent(BaseAgent):
 
     @override
     def version(self) -> str | None:
-        return "0.0.7"
+        return "0.0.8"
 
     def __init__(
         self,
