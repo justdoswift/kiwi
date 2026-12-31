@@ -851,7 +851,7 @@ pub fn tool_ego_browser(args: str) -> str needs { std.sys.Process, std.sys.Env, 
         std.sys.Exit.Signal { number } => 128u64 + number.to_u64(),
         _ => 255u64,
     }
-    if code == 127u64 && std.text.trim(o.stderr.clone()).len() == 0u64 && std.text.trim(o.stdout.clone()).len() == 0u64 {
+    if code == 127u64 && (std.text.trim(o.stderr.clone()) == "spawn failed" || (std.text.trim(o.stderr.clone()).len() == 0u64 && std.text.trim(o.stdout.clone()).len() == 0u64)) {
         return err_json("ego_browser: ego-browser not found on PATH (install ego-browser to use browser automation)")
     }
     let out = o.stdout.clone()

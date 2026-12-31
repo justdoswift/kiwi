@@ -294,7 +294,7 @@ pub fn run_parallel_subagents(cfg: LlmConfig, tasks: Vec<SubTask>, budget_sec: u
         let rc = std.num.parse_u64(std.text.trim(rc_text.clone())) ?? 255u64
         let out = try { std.sys.Fs.read_text(of.clone())? } catch { _ => "" }
         let err = try { std.sys.Fs.read_text(ef.clone())? } catch { _ => "" }
-        let ok = rc == 0u64 && !o.timed_out
+        let ok = rc == 0u64 && !o.timed_out && !std.text.trim(out.clone()).starts_with("error: ")
         if !ok { all_ok = false }
         let shown = if std.text.trim(out.clone()).len() > 0u64 { out.clone() } else { err.clone() }
         let rn = "subagent"
@@ -309,7 +309,8 @@ pub fn run_parallel_subagents(cfg: LlmConfig, tasks: Vec<SubTask>, budget_sec: u
     }
     let okstr = if all_ok { "true" } else { "false" }
     let results_json = "{\"parallel\":true,\"results\":[${results}],\"subagent_ms\":${std.text.show(par_ms)}}"
-    "{\"ok\":${okstr},\"output\":${json_escape(results_json)},\"parallel\":true,\"subagent_ms\":${std.text.show(par_ms)}}"
+    let errpart = if all_ok { "" } else { ",\"error\":\"one or more parallel tasks failed\"" }
+    "{\"ok\":${okstr},\"output\":${json_escape(results_json)},\"parallel\":true,\"subagent_ms\":${std.text.show(par_ms)}${errpart}}"
 }
 
 /// Like [[run_agent_ex_sink]] but appends pre-built OpenAI content blocks (comma-separated JSON, e.g.
@@ -557,7 +558,11 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                         let sub_out = run_agent_ex_sink(sub_cfg, sprompt.clone(), smax, depth + 1u64, "", on_event)?
                         let sub_ms = (std.perf.now_ns() - t_sub) / 1000000u64
                         trace_emit(mut tr, "subagent_end", "\"turn\":${std.text.show(turn)},\"duration_ms\":${std.text.show(sub_ms)},\"chars\":${std.text.show(sub_out.len())}")
-                        "{\"ok\":true,\"output\":${json_escape(clip_middle(sub_out.clone(), 60000u64))},\"agent\":${json_escape(role_name.clone())},\"subagent_ms\":${std.text.show(sub_ms)}}"
+                        if sub_out.starts_with("error: ") {
+                            "{\"ok\":false,\"error\":${json_escape(clip_middle(sub_out.clone(), 2000u64))},\"agent\":${json_escape(role_name.clone())},\"subagent_ms\":${std.text.show(sub_ms)}}"
+                        } else {
+                            "{\"ok\":true,\"output\":${json_escape(clip_middle(sub_out.clone(), 60000u64))},\"agent\":${json_escape(role_name.clone())},\"subagent_ms\":${std.text.show(sub_ms)}}"
+                        }
                     }
                 }
             } else {
@@ -580,7 +585,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
             let oks = if ei.ok { "true" } else { "false" }
             trace_emit(mut tr, "tool_call_end", "\"turn\":${std.text.show(turn)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"duration_ms\":${std.text.show(tool_ms)},\"ok\":${oks},\"output_chars\":${std.text.show(ei.output.len())},\"error\":${json_escape(clip_middle(ei.error.clone(), 2000u64))},\"nested\":[${nested_str}]")
             if !on_event("tool.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"ok\":${oks},\"duration_ms\":${std.text.show(tool_ms)},\"output\":${json_escape(clip_middle(ei.output.clone(), 60000u64))},\"error\":${json_escape(clip_middle(ei.error.clone(), 2000u64))},\"nested\":[${nested_str.clone()}]") { error_msg = "aborted"; break }
-            let content = if ei.ok { ei.output.clone() } else { "{\"ok\":false,\"error\":${json_escape(clip_middle(ei.error.clone(), 2000u64))}}" }
+            let content = if ei.ok || ei.output.len() > 0u64 { ei.output.clone() } else { "{\"ok\":false,\"error\":${json_escape(clip_middle(ei.error.clone(), 2000u64))}}" }
             let clipped = clip_middle(content, 60000u64)
             let oc = json_escape(clipped)
             let cid = json_escape(tc.id.clone())
