@@ -83,7 +83,7 @@ You have about ${std.text.show(budget_sec)} seconds for this task. Plan so the r
 pub fn build_request_body(cfg: LlmConfig, messages_json: str, tools_json: str) -> str needs { std.sys.Env } {
     let m = json_escape(cfg.model)
     let mt = std.text.show(cfg.max_tokens)
-    let effort = env_or("SWEETEST_REASONING_EFFORT", "high")
+    let effort = env_or("SWEETEST_REASONING_EFFORT", "")
     let ef = if effort.len() > 0u64 { ",\"reasoning_effort\":${json_escape(effort)}" } else { "" }
     "{\"model\":${m},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":${mt}${ef},\"messages\":[${messages_json}],\"tools\":${tools_json}}"
 }
