@@ -134,3 +134,30 @@ pub fn checklist_guidance() -> str {
 pub fn progress_reminder() -> str {
     r##"Progress check: if you have not already updated the user since the last tool results, start your reply with 1-2 concise sentences in the user's language saying what you ran or checked, what you found or concluded, and what is next (or where you are blocked). If you already updated them and nothing changed, skip the update and continue with your tool calls or your final answer."##
 }
+
+/// Prompt for the independent quality reviewer stage (Noodle-style quality/review).
+/// It runs with a fresh context and the codemode tool, and must end with a verdict.
+pub fn review_prompt(task: str, answer: str) -> str {
+    let s = "You are an independent quality reviewer. Another coding agent worked in the current workspace on the task below and produced the final answer below. You did not see its conversation: trust nothing it claims, verify from the actual workspace and commands.\n\n## Original task\n\n"
+    std.text.push(mut s, clip_middle(task.clone(), 20000u64))
+    std.text.push(mut s, "\n\n## Agent's final answer\n\n")
+    std.text.push(mut s, clip_middle(answer.clone(), 12000u64))
+    std.text.push(mut s, "\n\n## What to check\n\n- Inspect the actual files and artifacts the task requires: do they exist, and do they contain the required names, values, formats and behavior?\n- Run the relevant tests or checks yourself when possible; do not trust the agent's summary.\n- Check every explicit requirement in the task literally, including exact paths, filenames, values, edge cases and any must-not clause.\n- Look for missing pieces, partial fixes, wrong assumptions, or leftover artifacts.\n\nDo not fix anything yourself; only inspect and report. Reply with your verdict on the first line, exactly one of:\nVERDICT: PASS\nVERDICT: FAIL\nIf FAIL, list each concrete problem with file paths and evidence. If PASS, state briefly what you verified.")
+    s
+}
+
+/// True when a reviewer report declares pass and not fail.
+pub fn review_verdict_pass(report: str) -> bool {
+    let low = std.text.ascii_lower_str(report.clone())
+    if low.contains("verdict: fail") { return false }
+    if low.contains("verdict: pass") { return true }
+    false
+}
+
+/// User-facing feedback injected into the main conversation after a failed review.
+pub fn review_feedback(report: str) -> str {
+    let s = "An independent quality reviewer checked your finished work against the original task and found problems:\n\n"
+    std.text.push(mut s, clip_middle(report.clone(), 12000u64))
+    std.text.push(mut s, "\n\nFix these problems, verify the result again, and then give your final answer.")
+    s
+}

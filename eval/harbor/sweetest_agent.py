@@ -57,6 +57,7 @@ class SweetestAgent(BaseAgent):
         timeout_sec: float | str | None = None,
         max_turns: int | str = 60,
         reasoning_effort: str | None = None,
+        review: bool | str = False,
         sweetest_repo: str = DEFAULT_SWEETEST_REPO,
         **kwargs: Any,
     ) -> None:
@@ -75,6 +76,10 @@ class SweetestAgent(BaseAgent):
         self._sweetest_timeout_sec = float(timeout_sec) if timeout_sec is not None else 1200.0
         self._sweetest_max_turns = int(max_turns)
         self._sweetest_reasoning_effort = (reasoning_effort or os.environ.get("SWEETEST_EVAL_REASONING_EFFORT") or "").strip()
+        if isinstance(review, str):
+            self._sweetest_review = review.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            self._sweetest_review = bool(review)
         self._sweetest_repo = Path(sweetest_repo)
         self._sweetest_last_rc: int | None = None
         super().__init__(*args, **kwargs)
@@ -120,6 +125,7 @@ class SweetestAgent(BaseAgent):
             f"export SWEETEST_LOG_DIR={shlex.quote(str(REMOTE_OUT_DIR))}/logs; "
             f"export SWEETEST_TIME_BUDGET_SEC={budget}; "
             + (f"export SWEETEST_REASONING_EFFORT={shlex.quote(self._sweetest_reasoning_effort)}; " if self._sweetest_reasoning_effort else "")
+            + ("export SWEETEST_REVIEW=1; " if self._sweetest_review else "")
             + f"export SWEETEST_OUTPUT_DIR=/tmp/sweetest-output; "
             f"mkdir -p \"$SWEETEST_LOG_DIR\" \"$SWEETEST_OUTPUT_DIR\"; "
             f"{shlex.quote(str(REMOTE_BIN_DIR))}/sweetest agent \"$(cat {shlex.quote(str(REMOTE_INSTRUCTION))})\" {self._sweetest_max_turns} "
@@ -136,6 +142,7 @@ class SweetestAgent(BaseAgent):
             "sweetest_model": self._sweetest_model,
             "sweetest_base_url": self._sweetest_base_url,
             "sweetest_reasoning_effort": self._sweetest_reasoning_effort,
+            "sweetest_review": self._sweetest_review,
             "sweetest_exit_code": self._sweetest_last_rc,
         }
         logs_root = self.logs_dir / "sweetest" / "logs"

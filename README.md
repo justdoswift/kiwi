@@ -85,6 +85,7 @@ export SWEETEST_TIME_BUDGET_SEC=1200
 | `SWEETEST_STREAM` | `auto` (default: stderr is a TTY) / `1` / `0` — stream content deltas to stderr |
 | `SWEETEST_MAX_TOKENS` | max completion tokens per request (default 65536) |
 | `SWEETEST_REASONING_EFFORT` | `reasoning_effort` for the request (`none` / `low` / `high` / `max`; default unset (pass a value to send it as-is)) |
+| `SWEETEST_REVIEW` | `1` / `0` (default `0`) — after the main agent answers, a fresh-context reviewer subagent verifies the deliverables against the task and sends concrete problems back; `SWEETEST_REVIEW_ROUNDS` (default 2), `SWEETEST_REVIEW_TURNS` (default 16) |
 | `SWEETEST_BLOOD_SEARCH` | path to the `blood-search` binary used by `web_fetch` (default `~/.local/bin/blood-search`, else `blood-search` on PATH) |
 
 ## Tools (inside `codemode`)
