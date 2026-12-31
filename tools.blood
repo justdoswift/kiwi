@@ -804,6 +804,115 @@ pub fn tool_web_fetch(args: str) -> str needs { std.sys.Process, std.sys.Env, st
     "{\"output\":${json_escape(trimmed.clone())},\"chars\":${std.text.show(trimmed.len())},\"url\":${json_escape(url.clone())}}"
 }
 
+/// Deterministic screenshot path for a CUA Driver call, so the agent loop can
+/// attach the image to the tool result without re-reading the call output.
+pub fn cua_shot_path(name: str, args: str) -> str {
+    let out = "/tmp/kiwi-cua-"
+    let it = std.text.chars(name.clone())
+    let n = 0u64
+    while it.next() is .Some(c) {
+        if n >= 48u64 { break }
+        if (c >= 97u32 && c <= 122u32) || (c >= 48u32 && c <= 57u32) || c == 95u32 {
+            std.text.push_scalar(mut out, c)
+        } else {
+            std.text.push(mut out, "_")
+        }
+        n += 1u64
+    }
+    std.text.push(mut out, "-")
+    let it2 = std.text.chars(std.text.trim(args.clone()))
+    let m = 0u64
+    while it2.next() is .Some(c) {
+        if m >= 80u64 { break }
+        if (c >= 97u32 && c <= 122u32) || (c >= 48u32 && c <= 57u32) || c == 95u32 {
+            std.text.push_scalar(mut out, c)
+        } else {
+            std.text.push(mut out, "_")
+        }
+        m += 1u64
+    }
+    std.text.push(mut out, ".png")
+    out
+}
+
+/// Runs one ego-browser (ego lite) JavaScript round via `ego-browser nodejs -e <script>`.
+pub fn tool_ego_browser(args: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let script = arg_str(args, "script") ?? ""
+    if std.text.trim(script.clone()).len() == 0u64 { return err_json("ego_browser: script is empty") }
+    let c = std.sys.command("ego-browser")
+    std.sys.arg(mut c, "nodejs")
+    std.sys.arg(mut c, "-e")
+    std.sys.arg(mut c, script.clone())
+    std.sys.timeout(mut c, 180000000000u64)
+    let fallback = std.sys.Output { status: std.sys.Exit.Code { code: 127u8 }, stdout: "", stderr: "spawn failed", timed_out: false, elapsed_ms: 0 }
+    let o = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { kind, .. } => fallback }
+    let code = match o.status {
+        std.sys.Exit.Code { code } => code.to_u64(),
+        std.sys.Exit.Signal { number } => 128u64 + number.to_u64(),
+        _ => 255u64,
+    }
+    if code == 127u64 && std.text.trim(o.stderr.clone()).len() == 0u64 && std.text.trim(o.stdout.clone()).len() == 0u64 {
+        return err_json("ego_browser: ego-browser not found on PATH (install ego-browser to use browser automation)")
+    }
+    let out = o.stdout.clone()
+    if o.stderr.len() > 0u64 {
+        if out.len() > 0u64 { std.text.push(mut out, "\n") }
+        std.text.push(mut out, "[stderr]\n")
+        std.text.push(mut out, o.stderr.clone())
+    }
+    if o.timed_out { std.text.push(mut out, "\n[ego-browser was stopped: timeout, abort, or output limit]") }
+    if out.len() == 0u64 { std.text.push(mut out, "ego-browser exited with code ${std.text.show(code)} and no output") }
+    let is_err = if code != 0u64 { "true" } else { "false" }
+    "{\"output\":${json_escape(clip_middle(out.clone(), 60000u64))},\"exit_code\":${std.text.show(code)},\"is_error\":${is_err}}"
+}
+
+/// Calls one CUA Driver MCP tool through `cua-driver call <tool> <json>`. Image tools
+/// write their screenshot to a deterministic path that the agent loop attaches.
+pub fn tool_cua_driver(name: str, args: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if name.len() <= 17u64 { return err_json("cua_driver: missing tool name") }
+    let tool = name[17u64..name.len()].clone()
+    let trimmed = std.text.trim(args.clone())
+    let payload = if trimmed.len() == 0u64 { "{}".clone() } else { trimmed.clone() }
+    let shot = ""
+    let image_tool = tool == "get_window_state" || tool == "get_desktop_state"
+    if image_tool {
+        shot = cua_shot_path(name.clone(), payload.clone())
+        let _ = try { std.sys.Fs.write(shot.clone(), std.bytes.of_str(""))?; true } catch { _ => false }
+    }
+    let c = std.sys.command("cua-driver")
+    std.sys.arg(mut c, "call")
+    std.sys.arg(mut c, tool.clone())
+    std.sys.arg(mut c, payload.clone())
+    if shot.len() > 0u64 {
+        std.sys.arg(mut c, "--screenshot-out-file")
+        std.sys.arg(mut c, shot.clone())
+    }
+    std.sys.timeout(mut c, 120000000000u64)
+    let fallback = std.sys.Output { status: std.sys.Exit.Code { code: 127u8 }, stdout: "", stderr: "spawn failed", timed_out: false, elapsed_ms: 0 }
+    let o = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { kind, .. } => fallback }
+    let code = match o.status {
+        std.sys.Exit.Code { code } => code.to_u64(),
+        std.sys.Exit.Signal { number } => 128u64 + number.to_u64(),
+        _ => 255u64,
+    }
+    if code != 0u64 {
+        let msg = if std.text.trim(o.stderr.clone()).len() > 0u64 { o.stderr.clone() } else { o.stdout.clone() }
+        if code == 127u64 { return err_json("cua_driver: cua-driver not found on PATH (install Cua Driver to use computer use)") }
+        if o.timed_out { return err_json("cua_driver ${tool}: timed out after 120s") }
+        return err_json("cua_driver ${tool} failed (exit ${std.text.show(code)}): ${clip_middle(msg, 2000u64)}")
+    }
+    let out = std.text.trim(o.stdout.clone())
+    if out.len() == 0u64 { return err_json("cua_driver ${tool}: empty response") }
+    let has_shot = shot.len() > 0u64 && (try { std.sys.Fs.stat(shot.clone())?.len > 0u64 } catch { _ => false })
+    if !has_shot { return out.clone() }
+    let esc = json_escape(shot.clone())
+    let n = out.len()
+    if n > 1u64 && out.byte(0u64) == 123u8 && out.byte(n - 1u64) == 125u8 {
+        return "${out[0u64..n - 1u64]},\"screenshot_path\":${esc}}"
+    }
+    "{\"output\":${json_escape(clip_middle(out.clone(), 60000u64))},\"screenshot_path\":${esc}}"
+}
+
 pub fn tool_dispatch(name: str, args: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     if name == "bash" { return tool_bash(args) }
     if name == "read" { return tool_read(args) }
@@ -812,5 +921,7 @@ pub fn tool_dispatch(name: str, args: str) -> str needs { std.sys.Fs, std.sys.Pr
     if name == "search" { return tool_search(args) }
     if name == "checklist" { return tool_checklist(args) }
     if name == "web_fetch" { return tool_web_fetch(args) }
+    if name == "ego_browser" { return tool_ego_browser(args) }
+    if name.starts_with("mcp__cua_driver__") { return tool_cua_driver(name, args) }
     err_json("unknown tool: ${name}")
 }

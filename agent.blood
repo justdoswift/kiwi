@@ -1,7 +1,7 @@
 namespace kiwi
 
 pub fn codemode_tool_json() -> str {
-    r#"{"type":"function","function":{"name":"codemode","description":"Run JavaScript (async) in a sandboxed QuickJS runtime. Use text(...) to print output. Inside the script you can await tools.bash({command, timeout_ms?, background?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}) or tools.edit({path, edits:[{old,new}]}), tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?}), tools.checklist({todos:[{text,status}]}), tools.web_fetch({url, max_chars?, find?}) to read a URL as clean Markdown. read returns the file text as a string (for image files the image is attached to the tool result so you can see it directly); the other tools return a JSON object. Use store(key, value) / load(key) for small JSON values that must survive between codemode calls. Do many tool calls in one script to save round trips.","parameters":{"type":"object","properties":{"code":{"type":"string","description":"JavaScript source to execute. Use await tools.X(...) for tools and text(...) to produce output."}},"required":["code"]}}}"#
+    r#"{"type":"function","function":{"name":"codemode","description":"Run JavaScript (async) in a sandboxed QuickJS runtime. Use text(...) to print output. Inside the script you can await tools.bash({command, timeout_ms?, background?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}) or tools.edit({path, edits:[{old,new}]}), tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?}), tools.checklist({todos:[{text,status}]}), tools.web_fetch({url, max_chars?, find?}) to read a URL as clean Markdown, tools.ego_browser({script}) to run one ego-browser (ego lite) JavaScript round for any browser interaction, and tools.mcp__cua_driver__<tool>({...}) for macOS desktop computer use through Cua Driver (e.g. tools.mcp__cua_driver__list_windows({}), tools.mcp__cua_driver__get_window_state({pid, window_id}); screenshots are attached to the tool result). read returns the file text as a string (for image files the image is attached to the tool result so you can see it directly); the other tools return a JSON object. Use store(key, value) / load(key) for small JSON values that must survive between codemode calls. Do many tool calls in one script to save round trips.","parameters":{"type":"object","properties":{"code":{"type":"string","description":"JavaScript source to execute. Use await tools.X(...) for tools and text(...) to produce output."}},"required":["code"]}}}"#
 }
 
 pub fn subagent_tool_json() -> str {
@@ -70,6 +70,8 @@ You have two tools. codemode: run JavaScript (async) in a QuickJS sandbox; insid
     std.text.push(mut s, reasoning_guidance())
     std.text.push(mut s, "\n\n")
     std.text.push(mut s, codemode_tools_guidance())
+    std.text.push(mut s, "\n\n")
+    std.text.push(mut s, browser_computer_guidance())
     if budget_sec > 0u64 {
         std.text.push(mut s, "
 
@@ -185,6 +187,8 @@ pub fn subagent_system_prompt() -> str {
     std.text.push(mut s, finish_check_guidance())
     std.text.push(mut s, "\n\n")
     std.text.push(mut s, codemode_tools_guidance())
+    std.text.push(mut s, "\n\n")
+    std.text.push(mut s, browser_computer_guidance())
     s
 }
 
@@ -471,6 +475,18 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                                 std.text.push(mut img_blocks, blk.clone())
                                 std.text.push(mut seen_img, "${ip}|")
                             }
+                        }
+                    }
+                }
+                if ci.ok && ci.name.starts_with("mcp__cua_driver__") {
+                    let ip = cua_shot_path(ci.name.clone(), ci.args.clone())
+                    let flen = try { std.sys.Fs.stat(ip.clone())?.len } catch { _ => 0u64 }
+                    if flen > 0u64 && image_mime(ip.clone()).len() > 0u64 && !seen_img.contains(ip.clone()) {
+                        let blk = image_data_block(ip.clone())
+                        if blk.len() > 0u64 {
+                            if img_blocks.len() > 0u64 { std.text.push(mut img_blocks, ",") }
+                            std.text.push(mut img_blocks, blk.clone())
+                            std.text.push(mut seen_img, "${ip}|")
                         }
                     }
                 }
