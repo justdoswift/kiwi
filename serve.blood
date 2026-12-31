@@ -139,7 +139,7 @@ fn serve_readline(timeout_ms: i32) -> str needs { Qjs } {
 /// Polls stdin without blocking while an agent run is in flight. A
 /// session.steer request is acknowledged at once and its prompt queued as a
 /// user message; ping is answered; anything else is told the process is busy.
-fn serve_poll_steer(mut steers: Vec<str>) -> bool needs { Qjs, std.sys.Stdio, std.sys.Fs } {
+fn serve_poll_steer(mut steers: Vec<str>) -> bool needs { Qjs, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let got = false
     let more = true
     while more {
@@ -153,7 +153,14 @@ fn serve_poll_steer(mut steers: Vec<str>) -> bool needs { Qjs, std.sys.Stdio, st
                 let method = try { c.opt_str("method")? ?? "" } catch { _ => "" }
                 let idt = std.text.show(id)
                 if method == "session.steer" {
-                    let prompt = try { c.opt_str("prompt")? ?? "" } catch { _ => "" }
+                    let prompt0 = try { c.opt_str("prompt")? ?? "" } catch { _ => "" }
+                    let cwd_s = std.sys.Fs.resolve(".") ?? ""
+                    let prompt = if prompt0.starts_with("/skill:") {
+                        match expand_skill_command(cwd_s.clone(), prompt0.clone()) {
+                            .Some(v) => v.clone(),
+                            .None => "找不到 skill：${prompt0}（/skills 查看列表）".clone(),
+                        }
+                    } else { prompt0.clone() }
                     if prompt.len() == 0u64 {
                         serve_write("{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"empty prompt\"}")
                     } else {
@@ -215,7 +222,8 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
                 let sid = e.name[0u64..e.name.len() - 6u64].clone()
                 if n_i > 0u64 { std.text.push(mut arr, ",") }
                 n_i += 1u64
-                std.text.push(mut arr, "{\"id\":${json_escape(sid)},\"messages\":${std.text.show(n)},\"title\":${json_escape(title)}}")
+                let sname = session_name_get(dir.clone(), sid.clone())
+                std.text.push(mut arr, "{\"id\":${json_escape(sid)},\"messages\":${std.text.show(n)},\"title\":${json_escape(title)},\"name\":${json_escape(sname)}}")
             }
         }
         return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":[${arr}]}"
@@ -242,12 +250,112 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
         let joined = std.text.join(lines, ",")
         return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":[${joined}]}"
     }
+    if method == "session.name" {
+        if !valid_session_id(sid.clone()) { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"bad session id\"}" }
+        let dir = session_dir()
+        let req_name = try { c.opt_str("name")? ?? "" } catch { _ => "" }
+        if req_name.len() == 0u64 {
+            let cur = session_name_get(dir.clone(), sid.clone())
+            return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"name\":${json_escape(cur)}}}"
+        }
+        let okn = session_name_set(dir.clone(), sid.clone(), req_name.clone())
+        if !okn { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"rename failed\"}" }
+        return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"name\":${json_escape(req_name.clone())}}}"
+    }
+    if method == "session.turns" {
+        if !valid_session_id(sid.clone()) { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"bad session id\"}" }
+        let dir = session_dir()
+        let path = session_path(dir.clone(), sid.clone())
+        let msgs = session_load(path.clone())
+        let turns = user_turn_indices(msgs.clone())
+        let arr = ""
+        let k = 0u64
+        while k < turns.len() {
+            if k > 0u64 { std.text.push(mut arr, ",") }
+            let txt = clip_title(json_line_text(msgs[turns[k]].clone()))
+            std.text.push(mut arr, "{\"n\":${std.text.show(k + 1u64)},\"preview\":${json_escape(txt)}}")
+            k += 1u64
+        }
+        return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":[${arr}]}"
+    }
+    if method == "session.tree" || method == "session.fork" {
+        if !valid_session_id(sid.clone()) { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"bad session id\"}" }
+        let n = try { c.opt_u64("n")? ?? 0u64 } catch { _ => 0u64 }
+        let dir = session_dir()
+        let path = session_path(dir.clone(), sid.clone())
+        let msgs = session_load(path.clone())
+        let turns = user_turn_indices(msgs.clone())
+        if n == 0u64 {
+            let arr = ""
+            let k = 0u64
+            while k < turns.len() {
+                if k > 0u64 { std.text.push(mut arr, ",") }
+                let txt = clip_title(json_line_text(msgs[turns[k]].clone()))
+                std.text.push(mut arr, "{\"n\":${std.text.show(k + 1u64)},\"preview\":${json_escape(txt)}}")
+                k += 1u64
+            }
+            return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"turns\":[${arr}]}}"
+        }
+        let fork = method == "session.fork"
+        let g = goto_turn(path.clone(), sid.clone(), n, fork)
+        if !g.ok { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":${json_escape(g.error.clone())}}" }
+        return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"session\":${json_escape(g.session.clone())},\"branch\":${json_escape(g.branch.clone())},\"prompt\":${json_escape(g.prompt.clone())},\"forked\":${if fork { "true" } else { "false" }}}}"
+    }
+    if method == "session.compact" {
+        if !valid_session_id(sid.clone()) { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"bad session id\"}" }
+        let instructions = try { c.opt_str("instructions")? ?? "" } catch { _ => "" }
+        let req_model = try { c.opt_str("model")? ?? "" } catch { _ => "" }
+        let dir = session_dir()
+        let path = session_path(dir.clone(), sid.clone())
+        let cfg = LlmConfig {
+            base_url: env_or("KIWI_BASE_URL", "http://127.0.0.1:3425/v1"),
+            api_key: env_or("KIWI_API_KEY", "magpie"),
+            model: if req_model.len() > 0u64 { req_model.clone() } else { env_or("KIWI_MODEL", "openkodo/deepseek-v4.1-flash-1214") },
+            max_tokens: 8192u64,
+        }
+        let oc = compact_session(path.clone(), cfg, instructions.clone())
+        if !oc.ok { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"压缩失败：模型未返回摘要，原上下文保留\"}" }
+        return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"summary\":${json_escape(oc.summary.clone())},\"before\":${std.text.show(oc.before)},\"after\":${std.text.show(oc.after)}}}"
+    }
+    if method == "autocompact.get" || method == "autocompact.set" {
+        let dir = session_dir()
+        let apath = if dir.len() > 0u64 { "${dir}.autocompact" } else { "" }
+        let cur = if apath.len() > 0u64 { std.num.parse_u64(std.text.trim(try { std.sys.Fs.read_text(apath.clone())? } catch { _ => "" })) ?? 0u64 } else { 0u64 }
+        if method == "autocompact.get" {
+            return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"pct\":${std.text.show(cur)}}}"
+        }
+        let val = try { c.opt_u64("pct")? ?? 0u64 } catch { _ => 0u64 }
+        if apath.len() > 0u64 {
+            let _ = try { std.sys.Fs.write(apath.clone(), std.bytes.of_str(std.text.show(val)))?; true } catch { _ => false }
+        }
+        return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"pct\":${std.text.show(val)}}}"
+    }
+    if method == "skills.list" {
+        let cwd_s = std.sys.Fs.resolve(".") ?? ""
+        let arr = ""
+        let n_i = 0u64
+        for sk in list_skills(cwd_s.clone()) {
+            if n_i > 0u64 { std.text.push(mut arr, ",") }
+            n_i += 1u64
+            let dis = if sk.disable_model { "true" } else { "false" }
+            std.text.push(mut arr, "{\"name\":${json_escape(sk.name.clone())},\"description\":${json_escape(sk.description.clone())},\"path\":${json_escape(sk.path.clone())},\"schedule\":${json_escape(sk.schedule.clone())},\"disable_model\":${dis}}")
+        }
+        return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":[${arr}]}"
+    }
     if method == "session.send" || method == "session.steer" {
         if !valid_session_id(sid.clone()) { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"bad session id\"}" }
-        let prompt = try { c.opt_str("prompt")? ?? "" } catch { _ => "" }
-        if prompt.len() == 0u64 { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"empty prompt\"}" }
+        let prompt0 = try { c.opt_str("prompt")? ?? "" } catch { _ => "" }
+        if prompt0.len() == 0u64 { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"empty prompt\"}" }
+        let cwd_s = std.sys.Fs.resolve(".") ?? ""
+        let prompt = if prompt0.starts_with("/skill:") {
+            match expand_skill_command(cwd_s.clone(), prompt0.clone()) {
+                .Some(v) => v.clone(),
+                .None => return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":${json_escape("找不到 skill：${prompt0}（/skills 查看列表）".clone())}}",
+            }
+        } else { prompt0.clone() }
         let max_turns = try { c.opt_u64("max_turns")? ?? 0u64 } catch { _ => 0u64 }
         let req_model = try { c.opt_str("model")? ?? "" } catch { _ => "" }
+        let req_think = try { c.opt_str("reasoning_effort")? ?? "" } catch { _ => "" }
         let dir = session_dir()
         serve_ensure_dir(dir.clone())
         let path = session_path(dir.clone(), sid.clone())
@@ -256,6 +364,7 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
             api_key: env_or("KIWI_API_KEY", "magpie"),
             model: if req_model.len() > 0u64 { req_model.clone() } else { env_or("KIWI_MODEL", "openkodo/deepseek-v4.1-flash-1214") },
             max_tokens: 8192u64,
+            reasoning_effort: req_think.clone(),
         }
         let imgs = try { c.opt_str("images")? ?? "" } catch { _ => "" }
         let image_blocks = ""

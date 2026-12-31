@@ -81,11 +81,11 @@ pub fn eval_js(h: QjsHandle, code: str, timeout_ms: u32) -> str needs { Qjs } fa
 }
 
 pub fn version_text() -> str {
-    "kiwi 0.0.12"
+    "kiwi 0.0.13"
 }
 
 pub fn help_text() -> str {
-    let s = "kiwi 0.0.12 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
+    let s = "kiwi 0.0.13 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
     std.text.push(mut s, "Usage:\n")
     std.text.push(mut s, "  kiwi agent [--session <id>] [--resume <id>] [--max-turns N] <prompt> [max_turns]\n")
     std.text.push(mut s, "  kiwi chat <prompt>\n")
@@ -121,7 +121,7 @@ pub fn help_text() -> str {
     std.text.push(mut s, "  KIWI_RETRY_BASE_MS    Retry backoff base in ms (1000; up to 5 attempts on transport/429/5xx/empty stream)\n")
     std.text.push(mut s, "  KIWI_OUTPUT_DIR       Where truncated bash output is saved (default /tmp/kiwi-output)\n")
     std.text.push(mut s, "  KIWI_BLOOD_SEARCH     Path to the blood-search binary for web_fetch (default: ~/.local/bin/blood-search or PATH)\n")
-    std.text.push(mut s, "  KIWI_SKILLS_DIR       Colon-separated skill dirs (default: <cwd>/.agents/skills)\n")
+    std.text.push(mut s, "  KIWI_SKILLS_DIR       Colon-separated skill dirs (default: ~/.agents/skills, ~/.kiwi/agent/skills, <cwd>/.agents/skills)\n")
     s
 }
 

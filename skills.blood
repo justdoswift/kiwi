@@ -6,6 +6,7 @@ pub struct SkillInfo {
     description: str = ""
     schedule: str = ""
     path: str = ""
+    disable_model: bool = false
 }
 
 priv fn split_colon(s: str) -> Vec<str> {
@@ -23,8 +24,10 @@ priv fn split_colon(s: str) -> Vec<str> {
     out
 }
 
-/// Directories scanned for skills: $KIWI_SKILLS_DIR (colon separated) or <cwd>/.agents/skills.
-pub fn skills_dirs(cwd: str) -> Vec<str> needs { std.sys.Env } {
+/// Directories scanned for skills: $KIWI_SKILLS_DIR (colon separated) when set;
+/// otherwise user-level (~/.agents/skills, ~/.kiwi/agent/skills) plus project
+/// .agents/skills from cwd up to the repository root.
+pub fn skills_dirs(cwd: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let out: Vec<str> = []
     if std.sys.Env.var("KIWI_SKILLS_DIR") is .Some(v) {
         for d in split_colon(v.clone()) {
@@ -32,7 +35,28 @@ pub fn skills_dirs(cwd: str) -> Vec<str> needs { std.sys.Env } {
         }
         return out
     }
-    if cwd.len() > 0u64 { out.push("${cwd}/.agents/skills") }
+    if std.sys.Env.var("HOME") is .Some(h) {
+        out.push("${h}/.agents/skills")
+        out.push("${h}/.kiwi/agent/skills")
+    }
+    if cwd.len() > 0u64 {
+        let dir = cwd.clone()
+        let guard = 0u64
+        while dir.len() > 1u64 && guard < 30u64 {
+            guard += 1u64
+            out.push("${dir}/.agents/skills")
+            let is_repo = try { std.sys.Fs.exists("${dir}/.git")? } catch { _ => false }
+            if is_repo { break }
+            let cut = 0u64
+            let j = 0u64
+            while j < dir.len() {
+                if dir.byte(j) == 47u8 { cut = j }
+                j += 1u64
+            }
+            if cut == 0u64 { break }
+            dir = dir[0u64..cut].clone()
+        }
+    }
     out
 }
 
@@ -52,6 +76,7 @@ pub fn parse_skill_frontmatter(text: str, path: str) -> SkillInfo {
     let name = ""
     let desc = ""
     let sched = ""
+    let dis = false
     let lines = std.text.lines(text)
     if lines.len() == 0u64 || std.text.trim(lines[0].clone()) != "---" {
         return SkillInfo { name: name.clone(), description: desc.clone(), schedule: sched.clone(), path: path.clone() }
@@ -84,12 +109,39 @@ pub fn parse_skill_frontmatter(text: str, path: str) -> SkillInfo {
             key = "schedule"
             let v = std.text.trim(t[9u64..t.len()].clone())
             if v != ">-" && v != ">" && v != "|" && v != "|-" { sched = unquote(v.clone()) }
+        } else if t.starts_with("disable-model-invocation:") {
+            key = ""
+            let v = std.text.ascii_lower_str(std.text.trim(t[26u64..t.len()].clone()))
+            if v == "true" || v == "yes" || v == "1" { dis = true }
         } else if t.len() > 0u64 && !t.starts_with("#") {
             key = ""
         }
         i += 1u64
     }
-    SkillInfo { name: name.clone(), description: desc.clone(), schedule: sched.clone(), path: path.clone() }
+    SkillInfo { name: name.clone(), description: desc.clone(), schedule: sched.clone(), path: path.clone(), disable_model: dis }
+}
+
+/// Walks one skills root recursively (depth-limited) looking for SKILL.md files.
+priv fn scan_skill_root(dir: str, depth: u64, mut out: Vec<SkillInfo>, mut seen: Vec<str>) needs { std.sys.Fs } {
+    if depth > 4u64 { return }
+    let entries = try { std.sys.Fs.list(dir.clone())? } catch { _ => { let e: Vec<std.sys.DirEntry> = []; e } }
+    for e in entries {
+        if !(e.kind is .Dir) { continue }
+        let sub = "${dir}/${e.name}"
+        let path = "${sub}/SKILL.md"
+        let text = try { std.sys.Fs.read_text(path.clone())? } catch { _ => "" }
+        if text.len() == 0u64 {
+            scan_skill_root(sub.clone(), depth + 1u64, mut out, mut seen)
+            continue
+        }
+        let info = parse_skill_frontmatter(text, path.clone())
+        if info.name.len() == 0u64 { continue }
+        let dup = false
+        for n in seen { if n == info.name { dup = true } }
+        if dup { continue }
+        seen.push(info.name.clone())
+        out.push(info)
+    }
 }
 
 /// Lists skill directories in order; first match wins for duplicate names.
@@ -97,19 +149,7 @@ pub fn list_skills(cwd: str) -> Vec<SkillInfo> needs { std.sys.Fs, std.sys.Env }
     let out: Vec<SkillInfo> = []
     let seen: Vec<str> = []
     for d in skills_dirs(cwd) {
-        let entries = try { std.sys.Fs.list(d.clone())? } catch { _ => { let e: Vec<std.sys.DirEntry> = []; e } }
-        for e in entries {
-            if !(e.kind is .Dir) { continue }
-            let path = "${d}/${e.name}/SKILL.md"
-            let text = try { std.sys.Fs.read_text(path.clone())? } catch { _ => continue }
-            let info = parse_skill_frontmatter(text, path.clone())
-            if info.name.len() == 0u64 { continue }
-            let dup = false
-            for n in seen { if n == info.name { dup = true } }
-            if dup { continue }
-            seen.push(info.name.clone())
-            out.push(info)
-        }
+        scan_skill_root(d.clone(), 0u64, mut out, mut seen)
     }
     out
 }
@@ -121,6 +161,7 @@ pub fn skills_metadata(cwd: str) -> str needs { std.sys.Fs, std.sys.Env } {
     if skills.len() == 0u64 { return "" }
     let s = "## Skills\n\nSkills hold task-specific instructions in a SKILL.md file. Only each skill's name and description are loaded here. When a task matches a skill's description, read its SKILL.md at the path shown before acting (that loads the body), and read its references/ or scripts/ only when you actually need them.\n\n<available_skills>\n"
     for sk in skills {
+        if sk.disable_model { continue }
         let d = clip_middle(sk.description.clone(), 500u64)
         std.text.push(mut s, "- ${sk.name}: ${d} (SKILL.md: ${sk.path})\n")
     }
@@ -135,6 +176,123 @@ pub fn skills_list_text(cwd: str) -> str needs { std.sys.Fs, std.sys.Env } {
     for sk in skills {
         let sch = if sk.schedule.len() > 0u64 { " [schedule: ${sk.schedule}]" } else { "" }
         std.text.push(mut out, "${sk.name}${sch}\n  ${sk.description}\n  ${sk.path}\n")
+    }
+    out
+}
+
+
+/// Body of a SKILL.md with its YAML frontmatter block removed.
+pub fn skill_body(text: str) -> str {
+    let lines = std.text.lines(text.clone())
+    if lines.len() == 0u64 { return std.text.trim(text) }
+    if std.text.trim(lines[0].clone()) != "---" { return std.text.trim(text) }
+    let i = 1u64
+    while i < lines.len() {
+        if std.text.trim(lines[i].clone()) == "---" {
+            let body = ""
+            let j = i + 1u64
+            while j < lines.len() {
+                if body.len() > 0u64 { std.text.push(mut body, "\n") }
+                std.text.push(mut body, lines[j].clone())
+                j += 1u64
+            }
+            return std.text.trim(body)
+        }
+        i += 1u64
+    }
+    std.text.trim(text)
+}
+
+/// Expands "/skill:<name> [args]" into the skill body plus the user's request.
+/// Returns None when the text is not a skill command or the skill is unknown.
+pub fn expand_skill_command(cwd: str, text: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let t = std.text.trim(text.clone())
+    if !t.starts_with("/skill:") { return .None }
+    let rest = t[7u64..t.len()].clone()
+    let i = 0u64
+    while i < rest.len() {
+        let b = rest.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 { break }
+        i += 1u64
+    }
+    let name = rest[0u64..i].clone()
+    if name.len() == 0u64 { return .None }
+    let args = if i < rest.len() { std.text.trim(rest[i..rest.len()].clone()) } else { "" }
+    for sk in list_skills(cwd) {
+        if sk.name == name {
+            let raw = try { std.sys.Fs.read_text(sk.path.clone())? } catch { _ => continue }
+            let body = skill_body(raw.clone())
+            let out = body.clone()
+            if args.len() > 0u64 {
+                std.text.push(mut out, "\n\n")
+                std.text.push(mut out, args.clone())
+            }
+            return .Some(out)
+        }
+    }
+    .None
+}
+
+/// Reads user and project AGENTS.md / CLAUDE.md instruction files and returns
+/// them as one system-prompt section ("" when none exist).
+pub fn context_files(cwd: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let out = ""
+    let seen: Vec<str> = []
+    let paths: Vec<str> = []
+    if std.sys.Env.var("HOME") is .Some(h) {
+        for name in ["AGENTS.md", ".agents/AGENTS.md", ".kiwi/agent/AGENTS.md"] {
+            let p = "${h}/${name}"
+            let ok = try { std.sys.Fs.exists(p.clone())? } catch { _ => false }
+            if ok {
+                let dup = false
+                for x in seen { if x == p { dup = true } }
+                if !dup { seen.push(p.clone()); paths.push(p.clone()) }
+                break
+            }
+        }
+    }
+    if cwd.len() > 0u64 {
+        let dirs: Vec<str> = []
+        let dir = cwd.clone()
+        let guard = 0u64
+        while dir.len() > 1u64 && guard < 30u64 {
+            guard += 1u64
+            dirs.push(dir.clone())
+            let is_repo = try { std.sys.Fs.exists("${dir}/.git")? } catch { _ => false }
+            if is_repo { break }
+            let cut = 0u64
+            let j = 0u64
+            while j < dir.len() {
+                if dir.byte(j) == 47u8 { cut = j }
+                j += 1u64
+            }
+            if cut == 0u64 { break }
+            dir = dir[0u64..cut].clone()
+        }
+        // root-most first so the closest directory comes last
+        let k = dirs.len()
+        while k > 0u64 {
+            k -= 1u64
+            let d = dirs[k].clone()
+            for name in ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"] {
+                let p = "${d}/${name}"
+                let ok = try { std.sys.Fs.exists(p.clone())? } catch { _ => false }
+                if ok {
+                    let dup = false
+                    for x in seen { if x == p { dup = true } }
+                    if !dup { seen.push(p.clone()); paths.push(p.clone()) }
+                    break
+                }
+            }
+        }
+    }
+    for p in paths {
+        let text = try { std.sys.Fs.read_text(p.clone())? } catch { _ => continue }
+        let t = std.text.trim(text.clone())
+        if t.len() == 0u64 { continue }
+        std.text.push(mut out, "\n\n# Context: ${p}\n\n")
+        std.text.push(mut out, t.clone())
+        std.text.push(mut out, "\n")
     }
     out
 }

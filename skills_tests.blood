@@ -11,9 +11,11 @@ test "skill frontmatter parses folded description and schedule" {
 
 test "skills metadata is loaded but body stays on disk" {
     provide { std.sys.Host } {
+        provide { std.sys.Env.Test } {
         let t = std.test.TempDir.with_prefix("kiwi-skills")?
         defer std.test.TempDir.close_quiet(move t)
         let root = std.test.TempDir.path(t)
+        std.sys.Env.TestControl.set("KIWI_SKILLS_DIR", "${root}/.agents/skills")
         let dir = "${root}/.agents/skills/demo"
         let _ = std.sys.Fs.make_dir_all(dir.clone())?
         let md = "---\nname: demo\ndescription: Demo skill description.\n---\n\nBODY_SECRET_LINE\n"
@@ -28,16 +30,48 @@ test "skills metadata is loaded but body stays on disk" {
         let infos = list_skills(root.clone())
         assert infos.len() == 1u64
         assert infos[0].name == "demo"
+        }
     }
 }
 
 test "no skill dir yields empty metadata" {
     provide { std.sys.Host } {
+        provide { std.sys.Env.Test } {
         let t = std.test.TempDir.with_prefix("kiwi-skills")?
         defer std.test.TempDir.close_quiet(move t)
         let root = std.test.TempDir.path(t)
+        std.sys.Env.TestControl.set("KIWI_SKILLS_DIR", "${root}/none")
         assert skills_metadata(root.clone()) == ""
         assert skills_list_text(root.clone()) == "no skills\n"
+        }
+    }
+}
+
+test "user-level skills, skill command expansion and AGENTS.md context" {
+    provide { std.sys.Host } {
+        provide { std.sys.Env.Test } {
+            let t = std.test.TempDir.with_prefix("kiwi-skills2")?
+            defer std.test.TempDir.close_quiet(move t)
+            let root = std.test.TempDir.path(t)
+            std.sys.Env.TestControl.set("HOME", root.clone())
+            std.sys.Env.TestControl.unset("KIWI_SKILLS_DIR")
+            let proj = "${root}/proj"
+            let sdir = "${root}/.agents/skills/demo"
+            let _ = std.sys.Fs.make_dir_all(sdir.clone())?
+            let _ = std.sys.Fs.make_dir_all(proj.clone())?
+            let md = "---\nname: demo\ndescription: Demo skill.\n---\n\nBODY LINE\n"
+            let _ = std.sys.Fs.write("${sdir}/SKILL.md", std.bytes.of_str(md))?
+            let _ = std.sys.Fs.write("${proj}/AGENTS.md", std.bytes.of_str("PROJECT RULE 123\n"))?
+            let _ = std.sys.Fs.write("${root}/AGENTS.md", std.bytes.of_str("USER RULE 456\n"))?
+            let metas = skills_metadata(proj.clone())
+            assert metas.contains("demo")
+            assert !metas.contains("BODY LINE")
+            let exp = expand_skill_command(proj.clone(), "/skill:demo do the thing")
+            if exp is .Some(v) { assert v.contains("BODY LINE"); assert v.contains("do the thing") } else { assert false }
+            let ctx = context_files(proj.clone())
+            assert ctx.contains("PROJECT RULE 123")
+            assert ctx.contains("USER RULE 456")
+        }
     }
 }
 

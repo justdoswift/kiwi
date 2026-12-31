@@ -329,17 +329,20 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
             .None => subagent_system_prompt(),
         }
     } else {
-        let base = system_prompt(budget_sec)
-        let sk = skills_metadata(cwd.clone())
-        if sk.len() > 0u64 {
-            std.text.push(mut base, "\n\n")
-            std.text.push(mut base, sk.clone())
-        }
-        base
+        system_prompt(budget_sec)
+    }
+    let ctx_files = context_files(cwd.clone())
+    if ctx_files.len() > 0u64 {
+        std.text.push(mut sys_text, ctx_files.clone())
+    }
+    let sk = skills_metadata(cwd.clone())
+    if sk.len() > 0u64 {
+        std.text.push(mut sys_text, "\n\n")
+        std.text.push(mut sys_text, sk.clone())
     }
     let tools_json = if is_sub { "[${codemode_tool_json()}]" } else { tools_json_for(depth) }
     let argv = std.text.join(std.os.args(), " ")
-    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.12\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
+    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.13\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
     let msgs: Vec<str> = []
     let resumed_n = 0u64
     if session_path.len() > 0u64 {

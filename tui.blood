@@ -950,6 +950,7 @@ priv fn tui_commands() -> Vec<TuiCmd> {
     v.push(TuiCmd { name: "tree", hint: "[序号]", desc: "查看会话树或切回历史消息" })
     v.push(TuiCmd { name: "fork", hint: "[序号]", desc: "从历史用户消息创建新分支" })
     v.push(TuiCmd { name: "name", hint: "<名称>", desc: "设置会话名称" })
+    v.push(TuiCmd { name: "skills", hint: "", desc: "列出可用 skill（/skill:<名称> 调用）" })
     v.push(TuiCmd { name: "clear", hint: "", desc: "清空当前对话" })
     v.push(TuiCmd { name: "stats", hint: "", desc: "显示会话统计" })
     v.push(TuiCmd { name: "quit", hint: "", desc: "退出" })
@@ -1230,7 +1231,7 @@ priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs 
         return true
     }
     if name == "help" {
-        tui_note(mut st, "命令：/help · /model [provider/model] · /thinking [level] · /image <路径> · /file <路径> · /new · /resume [ID] · /compact [说明] · /autocompact [1-99|off] · /tree [序号] · /fork [序号] · /name <名称> · /clear · /stats · /quit（Tab 补全，Enter 执行，Esc 关闭）")
+        tui_note(mut st, "命令：/help · /model [provider/model] · /thinking [level] · /image <路径> · /file <路径> · /new · /resume [ID] · /compact [说明] · /autocompact [1-99|off] · /tree [序号] · /fork [序号] · /name <名称> · /skills · /skill:<名称> [要求] · /clear · /stats · /quit（Tab 补全，Enter 执行，Esc 关闭）")
         return true
     }
     if name == "model" {
@@ -1459,6 +1460,11 @@ priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs 
         }
         let n = std.num.parse_u64(args.clone()) ?? 0u64
         let _ = tui_goto_turn(mut st, n, as_fork)
+        return true
+    }
+    if name == "skills" {
+        let cwd_now = std.sys.Fs.resolve(".") ?? ""
+        tui_note(mut st, skills_list_text(cwd_now))
         return true
     }
     if name == "name" {
@@ -1751,7 +1757,17 @@ pub fn tui_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 need
                 st.cursor = 0u64
                 st.slash_dismissed = false
                 st.slash_index = 0u64
-                let handled = if text.byte(0u64) == 47u8 { tui_try_slash(mut st, text.clone(), mut cur_cfg) } else { false }
+                let prompt_override = ""
+                let cwd_now = std.sys.Fs.resolve(".") ?? ""
+                let handled = if text.starts_with("/skill:") {
+                    if expand_skill_command(cwd_now.clone(), text.clone()) is .Some(p) {
+                        prompt_override = p.clone()
+                        false
+                    } else {
+                        tui_note(mut st, "找不到 skill：${text}（/skills 查看列表）")
+                        true
+                    }
+                } else if text.byte(0u64) == 47u8 { tui_try_slash(mut st, text.clone(), mut cur_cfg) } else { false }
                 if handled {
                     st.dirty = true
                     tui_render(mut s, mut h, mut st)
@@ -1769,7 +1785,7 @@ pub fn tui_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 need
                             tui_render(mut s, mut h, mut st)
                         }
                     }
-                    let prompt_text = text.clone()
+                    let prompt_text = if prompt_override.len() > 0u64 { prompt_override.clone() } else { text.clone() }
                     let shown_text = text.clone()
                     let image_blocks = ""
                     let ai = 0u64

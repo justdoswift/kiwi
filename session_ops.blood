@@ -1,0 +1,167 @@
+namespace kiwi
+
+/// Reads a string field from a stored JSON message line.
+pub fn json_line_str(line: str, key: str) -> str {
+    let bytes = std.bytes.of_str(line.clone())
+    let c = std.json.Cursor.new(bytes)
+    let r: Option<str> = try { c.opt_str(key.clone())? } catch { std.json.Bad { .. } => Option.None }
+    if r is .Some(v) { return v.clone() }
+    ""
+}
+
+/// Text of a stored message line (string content or text blocks).
+pub fn json_line_text(line: str) -> str {
+    let s = json_line_str(line.clone(), "content")
+    if s.len() > 0u64 { return s.clone() }
+    let out = ""
+    let bytes = std.bytes.of_str(line.clone())
+    let c = std.json.Cursor.new(bytes)
+    let _ = try {
+        if c.opt_field("content")? is .Some(arr) {
+            let it = arr
+            while it.next_elem()? is .Some(el) {
+                if el.opt_str("text")? is .Some(v) {
+                    if out.len() > 0u64 { std.text.push(mut out, "\n") }
+                    std.text.push(mut out, v)
+                }
+            }
+        }
+        true
+    } catch { std.json.Bad { .. } => false }
+    out
+}
+
+/// Indices into msgs of user messages that carry text (the session's user turns).
+pub fn user_turn_indices(msgs: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i = 0u64
+    while i < msgs.len() {
+        let role = json_line_str(msgs[i].clone(), "role")
+        if role == "user" {
+            let t = json_line_text(msgs[i].clone())
+            if std.text.trim(t.clone()).len() > 0u64 { out.push(i) }
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub struct CompactOutcome {
+    ok: bool = false
+    summary: str = ""
+    before: u64 = 0u64
+    after: u64 = 0u64
+}
+
+/// Summarizes a session file with the model and replaces it with the system
+/// prompt plus one summary message. Leaves the file untouched on failure.
+pub fn compact_session(spath: str, cfg: LlmConfig, instructions: str) -> CompactOutcome needs { std.sys.Fs, std.sys.Env, http.Client, LlmPump } {
+    let res = CompactOutcome {}
+    if spath.len() == 0u64 { return res }
+    let msgs = session_load(spath.clone())
+    if msgs.len() == 0u64 { return res }
+    res.before = msgs.len()
+    let transcript = ""
+    let kept = 0u64
+    let i = 0u64
+    while i < msgs.len() {
+        let role = json_line_str(msgs[i].clone(), "role")
+        if role != "system" {
+            let txt = json_line_text(msgs[i].clone())
+            if txt.len() > 0u64 {
+                std.text.push(mut transcript, "${role}: ")
+                std.text.push(mut transcript, clip_middle(txt.clone(), 8000u64))
+                std.text.push(mut transcript, "\n\n")
+                kept += 1u64
+            }
+        }
+        i += 1u64
+    }
+    if kept == 0u64 { return res }
+    let sys_prompt = "You are a helpful assistant that compacts a coding-agent conversation into a dense handoff summary. Preserve: the user's goals and constraints, decisions made, files and paths touched (exact paths), code changes and why, commands run and their results, errors and how they were resolved, important findings/values, and remaining or open tasks. Be concise but complete; use bullet points; do not invent facts. Reply with the summary only."
+    let user_prompt = "Summarize the following conversation so the assistant can continue the work from only this summary."
+    if instructions.len() > 0u64 {
+        std.text.push(mut user_prompt, "\nAdditional instructions from the user: ${instructions}")
+    }
+    std.text.push(mut user_prompt, "\n\n")
+    std.text.push(mut user_prompt, clip_middle(transcript.clone(), 200000u64))
+    let m = json_escape(cfg.model.clone())
+    let mt = std.text.show(cfg.max_tokens)
+    let sp = json_escape(sys_prompt.clone())
+    let up = json_escape(user_prompt.clone())
+    let body = "{\"model\":${m},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":${mt},\"messages\":[{\"role\":\"system\",\"content\":${sp}},{\"role\":\"user\",\"content\":${up}}]}"
+    let summary = ""
+    let reply = try {
+        chat_stream_ev(cfg.clone(), body.clone(), |k: str, d: str| -> bool {
+            if k == "text" { std.text.push(mut summary, d.clone()) }
+            true
+        })?
+    } catch { _ => return res }
+    if reply.status != 200u16 { return res }
+    let sum_text = std.text.trim(summary.clone())
+    if sum_text.len() == 0u64 { return res }
+    let new_msgs: Vec<str> = []
+    if msgs.len() > 0u64 && json_line_str(msgs[0].clone(), "role") == "system" {
+        new_msgs.push(msgs[0].clone())
+    }
+    let summary_msg = "以下是此前对话的压缩摘要（更早的对话已压缩，请基于此继续）：\n\n${sum_text}"
+    new_msgs.push("{\"role\":\"user\",\"content\":${json_escape(summary_msg.clone())}}")
+    if !session_save(spath.clone(), new_msgs) { return res }
+    res.ok = true
+    res.summary = sum_text.clone()
+    res.after = new_msgs.len()
+    res
+}
+
+pub struct TurnOutcome {
+    ok: bool = false
+    session: str = ""
+    branch: str = ""
+    prompt: str = ""
+    error: str = ""
+}
+
+/// Truncates the session to just before user turn n (1-based). fork=true saves
+/// the prefix as a new session and returns its id; fork=false keeps the id and
+/// saves the old branch under a new id. The chosen user message is returned.
+pub fn goto_turn(spath: str, sid: str, n: u64, fork: bool) -> TurnOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let res = TurnOutcome {}
+    let msgs = session_load(spath.clone())
+    let turns = user_turn_indices(msgs.clone())
+    if n < 1u64 || n > turns.len() {
+        res.error = "序号超出范围（1-${std.text.show(turns.len())}）"
+        return res
+    }
+    let target = turns[n - 1u64]
+    let chosen = json_line_text(msgs[target].clone())
+    let prefix: Vec<str> = []
+    let i = 0u64
+    while i < target {
+        prefix.push(msgs[i].clone())
+        i += 1u64
+    }
+    let dir = session_dir()
+    if dir.len() > 0u64 { let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false } }
+    if fork {
+        let nid = session_new_id()
+        let np = session_path(dir.clone(), nid.clone())
+        if !session_save(np, prefix) {
+            res.error = "无法保存分支会话"
+            return res
+        }
+        res.session = nid.clone()
+    } else {
+        let branch_id = session_new_id()
+        let bpath = session_path(dir.clone(), branch_id.clone())
+        let _ = session_save(bpath, msgs.clone())
+        if !session_save(spath.clone(), prefix) {
+            res.error = "无法保存当前会话"
+            return res
+        }
+        res.session = sid.clone()
+        res.branch = branch_id.clone()
+    }
+    res.ok = true
+    res.prompt = chosen.clone()
+    res
+}
