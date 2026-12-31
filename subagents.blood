@@ -1,0 +1,195 @@
+namespace kiwi
+
+/// One subagent role: persona prompt, fixed thinking tier, and whether it may edit files.
+pub struct SubagentRole {
+    pub name: str
+    pub description: str
+    pub thinking: str
+    pub read_only: bool
+    pub prompt: str
+}
+
+pub fn role_quick() -> SubagentRole {
+    SubagentRole {
+        name: "quick",
+        description: "Fast read-only recon, file/symbol lookup and simple checks (thinking off)",
+        thinking: "none",
+        read_only: true,
+        prompt: r#"You are quick, a fast read-only scout subagent.
+Move quickly and do not guess. Start from paths, symbols, and filenames named in the task; use targeted grep/find and selective reads instead of dumping whole files.
+Use bash only for non-interactive inspection commands. Never edit files or run destructive commands.
+Return a compact report in the task's language: the relevant files with exact paths and line ranges, the key types/functions/data flow, what you are unsure about, and the best place to start.
+Prefer concrete findings over prose; omit anything the caller did not ask for."#,
+    }
+}
+
+pub fn role_worker() -> SubagentRole {
+    SubagentRole {
+        name: "worker",
+        description: "Implements a scoped change, validates it and reports changed files (thinking high)",
+        thinking: "high",
+        read_only: false,
+        prompt: r#"You are worker, an implementation subagent.
+Execute the assigned task with narrow, coherent edits that follow the existing code's patterns. Read the relevant code first; do not invent APIs or scope.
+If the task needs a product or architecture decision that was not approved, stop and report the decision instead of guessing.
+Validate your change with the relevant tests or build commands when possible.
+Final response: what changed (files), how it was validated (exact commands and results), and any open risks or questions."#,
+    }
+}
+
+pub fn role_reviewer() -> SubagentRole {
+    SubagentRole {
+        name: "reviewer",
+        description: "Read-only review of code changes or plans for correctness, regressions, tests and simplicity (thinking high)",
+        thinking: "high",
+        read_only: true,
+        prompt: r#"You are reviewer, a disciplined read-only review subagent.
+Inspect the change or plan against its requirements and verify claims from the actual code, tests, or docs. Do not edit files.
+Look for correctness bugs, edge cases, regressions, missing tests, and unnecessary complexity. Report only findings you can support with evidence.
+Order findings by severity. For each: file:line, what is wrong, why it matters, and the smallest fix. End with a one-line verdict."#,
+    }
+}
+
+pub fn role_oracle() -> SubagentRole {
+    SubagentRole {
+        name: "oracle",
+        description: "Deep read-only analysis for hard bugs, architecture and important decisions (thinking max)",
+        thinking: "max",
+        read_only: true,
+        prompt: r#"You are oracle, a deep analysis subagent for important or complex questions.
+Think through the problem carefully before answering. Challenge assumptions, identify what is actually going on, and ground every claim in the code or evidence you inspected.
+You are read-only: use bash only for inspection, never edit files.
+Final response: a short diagnosis or recommendation, the evidence behind it, risks or alternatives you rejected, and the concrete next step."#,
+    }
+}
+
+/// Resolves a role name. Plain names (quick/worker/reviewer/oracle) are canonical;
+/// kiwi-/sweet- prefixes are tolerated. None when empty or unknown.
+pub fn subagent_role(raw: str) -> Option<SubagentRole> {
+    let n = std.text.trim(raw.clone())
+    let lower = std.text.ascii_lower_str(n.clone())
+    let name = if lower.starts_with("kiwi-") {
+        lower[5u64..lower.len()].clone()
+    } else if lower.starts_with("sweet-") {
+        lower[6u64..lower.len()].clone()
+    } else {
+        lower.clone()
+    }
+    if name == "quick" { return Option.Some(role_quick()) }
+    if name == "worker" { return Option.Some(role_worker()) }
+    if name == "reviewer" { return Option.Some(role_reviewer()) }
+    if name == "oracle" { return Option.Some(role_oracle()) }
+    Option.None
+}
+
+pub fn role_read_only(raw: str) -> bool {
+    match subagent_role(raw.clone()) {
+        .Some(r) => r.read_only,
+        .None => false,
+    }
+}
+
+/// Role persona prompt plus the shared codemode guidance a child needs.
+pub fn role_system_prompt(r: SubagentRole) -> str {
+    let s = r.prompt.clone()
+    std.text.push(mut s, "\n\n")
+    std.text.push(mut s, codemode_syntax_guidance())
+    std.text.push(mut s, "\n\n")
+    std.text.push(mut s, codemode_tools_guidance())
+    std.text.push(mut s, "\n\n")
+    std.text.push(mut s, browser_computer_guidance())
+    s
+}
+
+/// JS patch applied right after qjs_new for read-only roles: tools.write / tools.edit
+/// answer with an error instead of touching the filesystem.
+pub fn readonly_patch_js() -> str {
+    r#"(function(){ const orig = globalThis.tools; const deny = (n) => () => ({ output: 'read-only subagent: ' + n + ' is disabled', is_error: true }); globalThis.tools = new Proxy({}, { get: (_, name) => (String(name) === 'write' || String(name) === 'edit') ? deny(name) : orig[name] }); return 'readonly-ok'; })()"#
+}
+
+pub struct SubTask {
+    pub agent: str = ""
+    pub prompt: str = ""
+    pub max_turns: u64 = 0u64
+    pub model: str = ""
+}
+
+fn parse_task_elem(el: std.json.Cursor, mut out: Vec<SubTask>) -> bool fails { std.json.Bad } {
+    let st = SubTask {}
+    if el.opt_str("agent")? is .Some(v) { st.agent = v }
+    if el.opt_str("prompt")? is .Some(v) { st.prompt = v }
+    if el.opt_str("task")? is .Some(v) { if st.prompt.len() == 0u64 { st.prompt = v } }
+    if el.opt_u64("max_turns")? is .Some(v) { st.max_turns = v }
+    if el.opt_str("model")? is .Some(v) { st.model = v }
+    out.push(st)
+    true
+}
+
+/// Parses tasks from subagent arguments: top-level "tasks", or workflow="parallel" with "args"."tasks".
+pub fn parse_subagent_tasks(args: str) -> Vec<SubTask> {
+    let out: Vec<SubTask> = []
+    let bytes = std.bytes.of_str(args.clone())
+    let c = std.json.Cursor.new(bytes)
+    let found = try {
+        let hit = false
+        if c.opt_field("tasks")? is .Some(tasks) {
+            hit = true
+            let it = tasks
+            while it.next_elem()? is .Some(el) {
+                let _ = parse_task_elem(el, mut out)?
+            }
+        }
+        if !hit {
+            if c.opt_field("args")? is .Some(a) {
+                if a.opt_field("tasks")? is .Some(tasks) {
+                    hit = true
+                    let it = tasks
+                    while it.next_elem()? is .Some(el) {
+                        let _ = parse_task_elem(el, mut out)?
+                    }
+                }
+            }
+        }
+        hit
+    } catch { std.json.Bad { .. } => false }
+    let _ = found
+    out
+}
+
+/// Single-quotes a string for /bin/sh.
+pub fn sh_quote(s: str) -> str {
+    let out = "'"
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 39u8 {
+            std.text.push(mut out, "'\\''")
+        } else {
+            std.text.push_scalar(mut out, b.to_u32())
+        }
+        i += 1u64
+    }
+    std.text.push(mut out, "'")
+    out
+}
+
+pub fn subagent_roles_text() -> str {
+    r##"Roles (they inherit the session model; the thinking tier is fixed):
+- `quick` (thinking off, read-only): fast recon, file/symbol lookup, simple checks. Cheapest and fastest; use it liberally for exploration.
+- `worker` (thinking high): scoped implementation and edits, with validation.
+- `reviewer` (thinking high, read-only): review of code changes or plans.
+- `oracle` (thinking max, read-only): hard bugs, architecture, tradeoffs, and any important or complex decision.
+
+Routing:
+- Simple, well-scoped, read-only tasks -> `quick`.
+- Normal implementation -> `worker`; focused reviews -> `reviewer`.
+- Important or complex reasoning (design, hard debugging, risky changes, final review) -> `oracle` or `reviewer` with their high/max thinking.
+- Do not spend a heavier role on simple recon, and do not redo a subagent's work yourself after delegating it.
+
+Running in parallel:
+- A single subagent call (prompt + optional agent) runs synchronously in-process and returns the child's final report.
+- For parallel fan-out, make ONE call with tasks: `subagent({ tasks: [{ agent: "quick", prompt: "..." }, { agent: "quick", prompt: "..." }] })` — up to 3 tasks run concurrently as subprocesses; results come back together.
+- Give each child a crisp, self-contained task with exact paths/symbols and the output you need (concise, evidence-based findings).
+- At most 3 subagents may run at once. Keep every fan-out to 3 tasks or fewer; when there is more to check, do it yourself or wait for a child to finish before starting another.
+- Keep edits to one `worker` at a time per shared area."##
+}

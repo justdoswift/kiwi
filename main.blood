@@ -9,6 +9,16 @@ extern service Qjs {
     fn qjs_new(mem_bytes: u64, stack_bytes: u64) -> Option<QjsHandle> = "qjs_new"
     fn qjs_free(h: QjsHandle) = "qjs_free"
     fn qjs_eval(h: QjsHandle, code: [u8], timeout_ms: u32, mut out: [u8]) -> i32 = "qjs_eval"
+    fn blood_exe_path(mut out: [u8]) -> i32 = "blood_exe_path"
+}
+
+/// Absolute path of the running kiwi binary ("" when unavailable).
+pub fn exe_path() -> str needs { Qjs } {
+    let out = Vec.filled<u8>(4096, 0u8)
+    let n = Qjs.blood_exe_path(mut out.items.slice_mut(0, 4096))
+    if n <= 0 { return "" }
+    let len = n.to_u64()
+    std.text.from_utf8_slice(out.view_of()[0..len]) ?? ""
 }
 
 fn json_escape(s: str) -> str {
@@ -354,6 +364,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
             api_key: env_or("KIWI_API_KEY", "magpie"),
             model: env_or("KIWI_MODEL", "openkodo/deepseek-v4.1-flash-1214"),
             max_tokens: std.num.parse_u64(env_or("KIWI_MAX_TOKENS", "65536")) ?? 65536u64,
+            role: env_or("KIWI_AGENT_ROLE", ""),
         }
         provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited } {
             provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {

@@ -6,6 +6,8 @@ pub struct LlmConfig {
     pub api_key: str
     pub model: str
     pub max_tokens: u64 = 8192
+    pub reasoning_effort: str = ""
+    pub role: str = ""
 }
 
 pub struct ToolCall {

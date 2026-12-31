@@ -5,6 +5,27 @@
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+
+// Writes the current executable's absolute path into out (NUL-terminated); returns length or -1.
+int32_t blood_exe_path(char *out, size_t out_cap) {
+    char buf[4096];
+#ifdef __APPLE__
+    uint32_t size = (uint32_t)sizeof(buf);
+    if (_NSGetExecutablePath(buf, &size) != 0) return -1;
+#else
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n <= 0) return -1;
+    buf[n] = 0;
+#endif
+    size_t len = strlen(buf);
+    if (len + 1 > out_cap) return -1;
+    memcpy(out, buf, len + 1);
+    return (int32_t)len;
+}
 
 extern int32_t blood_tool_call(const char *name, size_t name_len,
                                const char *args, size_t args_len,

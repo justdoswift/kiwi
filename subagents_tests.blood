@@ -1,0 +1,75 @@
+namespace kiwi
+
+test "subagent roles resolve with fixed thinking tiers" {
+    match subagent_role("quick") {
+        .Some(r) => {
+            assert r.name == "quick"
+            assert r.thinking == "none"
+            assert r.read_only
+            assert r.prompt.contains("read-only scout")
+        }
+        .None => { assert false }
+    }
+    match subagent_role("worker") {
+        .Some(r) => {
+            assert r.name == "worker"
+            assert r.thinking == "high"
+            assert !r.read_only
+        }
+        .None => { assert false }
+    }
+    match subagent_role("reviewer") {
+        .Some(r) => {
+            assert r.thinking == "high"
+            assert r.read_only
+        }
+        .None => { assert false }
+    }
+    match subagent_role("oracle") {
+        .Some(r) => {
+            assert r.thinking == "max"
+            assert r.read_only
+        }
+        .None => { assert false }
+    }
+    match subagent_role("sweet-quick") {
+        .Some(r) => { assert r.name == "quick" }
+        .None => { assert false }
+    }
+    match subagent_role("nope") {
+        .Some(r) => { assert false }
+        .None => { () }
+    }
+}
+
+test "subagent tasks parse top-level and workflow args" {
+    let t = parse_subagent_tasks(r#"{"tasks":[{"agent":"quick","prompt":"a"},{"agent":"worker","prompt":"b","max_turns":5,"model":"m2"}]}"#)
+    assert t.len() == 2u64
+    assert t[0].agent == "quick"
+    assert t[0].prompt == "a"
+    assert t[1].max_turns == 5u64
+    assert t[1].model == "m2"
+    let t2 = parse_subagent_tasks(r#"{"workflow":"parallel","args":{"tasks":[{"task":"x"}]}}"#)
+    assert t2.len() == 1u64
+    assert t2[0].prompt == "x"
+    let t3 = parse_subagent_tasks(r#"{"prompt":"plain"}"#)
+    assert t3.len() == 0u64
+}
+
+test "sh_quote escapes single quotes" {
+    assert sh_quote("a b") == "'a b'"
+    assert sh_quote("it's") == "'it'\\''s'"
+}
+
+test "subagent tool and guidance advertise roles and parallel tasks" {
+    let tj = subagent_tool_json()
+    assert tj.contains("quick")
+    assert tj.contains("oracle")
+    assert tj.contains("tasks")
+    let g = subagent_guidance()
+    assert g.contains("quick")
+    assert g.contains("parallel")
+    assert system_prompt(0u64).contains("Delegating to subagents")
+    assert readonly_patch_js().contains("read-only subagent")
+    assert readonly_patch_js().contains("globalThis.tools")
+}
