@@ -296,7 +296,9 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
         if turn > 1u64 {
             let now_ns = std.perf.now_ns()
             if last_assistant_had_text { silent_turns = 0u64 } else { silent_turns += 1u64 }
-            if reminder_on && silent_turns >= 2u64 && (last_reminder_ns == 0u64 || now_ns - last_reminder_ns >= 60u64 * 1000000000u64) {
+            // Sweet's strategy: remind before every request that follows a
+            // silent tool-calling turn, at most once every 20 seconds.
+            if reminder_on && !last_assistant_had_text && (last_reminder_ns == 0u64 || now_ns - last_reminder_ns >= 20u64 * 1000000000u64) {
                 std.text.push(mut ephemeral, ",{\"role\":\"system\",\"content\":${json_escape(progress_reminder())}}")
                 last_reminder_ns = now_ns
                 trace_emit(mut tr, "progress_reminder", "\"turn\":${std.text.show(turn)}")

@@ -682,11 +682,18 @@ pub fn tool_search(args: str) -> str needs { std.sys.Fs } {
     }
     dirs.push(root)
     let more = true
-    while dirs.len() > 0u64 && hits < max_hits && more {
+    // Bound recursive walks so a search rooted at a home directory (or any
+    // huge tree) cannot spin for minutes on caches, system libraries and
+    // dependency folders.
+    let scanned = 0u64
+    let scan_cap = 30000u64
+    while dirs.len() > 0u64 && hits < max_hits && more && scanned < scan_cap {
         let dir = dirs.pop() ?? break
         let entries = try { std.sys.Fs.list(dir)? } catch { _ => { let e: Vec<std.sys.DirEntry> = []; e } }
         for e in entries {
-            if e.name == ".git" || e.name == "node_modules" || e.name == "target" || e.name == "build" { continue }
+            scanned += 1u64
+            if scanned >= scan_cap { break }
+            if e.name == ".git" || e.name == "node_modules" || e.name == "target" || e.name == "build" || e.name == ".build" || e.name == "Library" || e.name == "Applications" || e.name == "Movies" || e.name == "Music" || e.name == "Photos" || e.name == "Pods" || e.name == "Caches" || e.name == ".cache" || e.name == "venv" || e.name == ".venv" || e.name == "site-packages" || e.name == "dist" || e.name == "out" || e.name == "DerivedData" { continue }
             let full = if dir == "." { e.name.clone() } else { "${dir}/${e.name}" }
             if e.kind is .Dir {
                 if !e.hidden { dirs.push(full) }
@@ -697,6 +704,8 @@ pub fn tool_search(args: str) -> str needs { std.sys.Fs } {
                     if !matched && glob.contains("/") { matched = glob_match(glob.clone(), full.clone()) }
                     if !matched { continue }
                 }
+                let fsize = try { std.sys.Fs.stat(full.clone())?.len } catch { _ => 0u64 }
+                if fsize > 2u64 * 1024u64 * 1024u64 { continue }
                 let text = try { std.sys.Fs.read_text(full.clone())? } catch { _ => continue }
                 let lines = std.text.lines(text)
                 let ln = 0u64
