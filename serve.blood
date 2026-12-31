@@ -216,7 +216,9 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
 
 /// serve --stdio: stdin carries requests (one JSON object per line), stdout carries events and responses.
 pub fn serve_main() -> u8 needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, LlmPump } {
-    serve_write("{\"type\":\"ready\",\"version\":\"0.0.4\"}")
+    let vt = version_text()
+    let vn = if vt.len() > 5u64 { vt[5u64..vt.len()].clone() } else { vt.clone() }
+    serve_write("{\"type\":\"ready\",\"version\":\"${vn}\"}")
     let pending = ""
     let running = true
     while running {
