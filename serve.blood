@@ -194,7 +194,21 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
             model: if req_model.len() > 0u64 { req_model.clone() } else { env_or("KIWI_MODEL", "openkodo/deepseek-v4.1-flash-1214") },
             max_tokens: 8192u64,
         }
-        let out = try { run_agent_ex_sink(cfg, prompt, max_turns, 0u64, path.clone(), |kind: str, data: str| -> bool { serve_emit(kind, data); true })? } catch { _ => "error: agent failed" }
+        let imgs = try { c.opt_str("images")? ?? "" } catch { _ => "" }
+        let image_blocks = ""
+        if imgs.len() > 0u64 {
+            for ip in std.text.lines(imgs.clone()) {
+                let p = std.text.trim(ip.clone())
+                if p.len() > 0u64 {
+                    let blk = image_data_block(p.clone())
+                    if blk.len() > 0u64 {
+                        if image_blocks.len() > 0u64 { std.text.push(mut image_blocks, ",") }
+                        std.text.push(mut image_blocks, blk.clone())
+                    }
+                }
+            }
+        }
+        let out = try { run_agent_ex_sink_att(cfg, prompt, image_blocks, max_turns, 0u64, path.clone(), |kind: str, data: str| -> bool { serve_emit(kind, data); true })? } catch { _ => "error: agent failed" }
         return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"session\":${json_escape(sid.clone())},\"text\":${json_escape(out.clone())}}}"
     }
     "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"unknown method\"}"
