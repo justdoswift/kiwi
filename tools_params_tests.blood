@@ -1,8 +1,8 @@
-namespace sweetest
+namespace kiwi
 
 test "edit supports multiple edits and rejects overlap" {
     provide { std.sys.Host } {
-        let t = std.test.TempDir.with_prefix("sweetest")?
+        let t = std.test.TempDir.with_prefix("kiwi")?
         defer std.test.TempDir.close_quiet(move t)
         let f = std.test.TempDir.join(t, "e.txt")?
         let p = json_escape(f)
@@ -22,7 +22,7 @@ test "edit supports multiple edits and rejects overlap" {
 
 test "search supports ignore_case, glob and files_only" {
     provide { std.sys.Host } {
-        let t = std.test.TempDir.with_prefix("sweetest")?
+        let t = std.test.TempDir.with_prefix("kiwi")?
         defer std.test.TempDir.close_quiet(move t)
         let f1 = std.test.TempDir.join(t, "one.txt")?
         let f2 = std.test.TempDir.join(t, "two.md")?
@@ -45,7 +45,7 @@ test "search supports ignore_case, glob and files_only" {
 
 test "read reports image placeholder" {
     provide { std.sys.Host } {
-        let t = std.test.TempDir.with_prefix("sweetest")?
+        let t = std.test.TempDir.with_prefix("kiwi")?
         defer std.test.TempDir.close_quiet(move t)
         let f = std.test.TempDir.join(t, "pic.png")?
         let _ = std.sys.Fs.write(f.clone(), std.bytes.of_str("not-a-real-png"))?

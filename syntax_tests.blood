@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 test "syntax error reports line, column and source line" {
     provide { Qjs } {

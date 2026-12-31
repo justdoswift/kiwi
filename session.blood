@@ -1,9 +1,9 @@
-namespace sweetest
+namespace kiwi
 
-/// Directory for persisted sessions: $SWEETEST_SESSION_DIR, else $HOME/.local/share/sweetest/sessions.
+/// Directory for persisted sessions: $KIWI_SESSION_DIR, else $HOME/.local/share/kiwi/sessions.
 pub fn session_dir() -> str needs { std.sys.Env } {
-    if std.sys.Env.var("SWEETEST_SESSION_DIR") is .Some(d) { if d.len() > 0u64 { return d.clone() } }
-    if std.sys.Env.var("HOME") is .Some(h) { return "${h}/.local/share/sweetest/sessions" }
+    if std.sys.Env.var("KIWI_SESSION_DIR") is .Some(d) { if d.len() > 0u64 { return d.clone() } }
+    if std.sys.Env.var("HOME") is .Some(h) { return "${h}/.local/share/kiwi/sessions" }
     ""
 }
 

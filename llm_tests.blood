@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 priv fn sse_line(data: str) -> str {
     let s = "data: "

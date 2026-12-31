@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 test "truncate_middle cuts on line boundaries and names omitted lines" {
     let lines = ""
@@ -28,11 +28,11 @@ test "line similarity and edit hints" {
 
 test "bash background starts a job and writes status/log" {
     provide { std.sys.Host } {
-        let t = std.test.TempDir.with_prefix("sweetest")?
+        let t = std.test.TempDir.with_prefix("kiwi")?
         defer std.test.TempDir.close_quiet(move t)
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
-            std.sys.Env.TestControl.set("SWEETEST_OUTPUT_DIR", dir.clone())
+            std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
             let r = tool_dispatch("bash", r#"{"command":"echo bg-hello; echo bg-err 1>&2","background":true}"#)
             assert r.contains("\"background\":true")
             assert r.contains("\"pid\":")
@@ -57,11 +57,11 @@ test "bash background starts a job and writes status/log" {
 
 test "bash output over limit truncates with full output path" {
     provide { std.sys.Host } {
-        let t = std.test.TempDir.with_prefix("sweetest")?
+        let t = std.test.TempDir.with_prefix("kiwi")?
         defer std.test.TempDir.close_quiet(move t)
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
-            std.sys.Env.TestControl.set("SWEETEST_OUTPUT_DIR", dir.clone())
+            std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
             let r = tool_dispatch("bash", r#"{"command":"i=0; while [ $i -lt 3000 ]; do echo line-$i; i=$((i+1)); done"}"#)
             assert r.contains("\"truncated\":true")
             assert r.contains("full_output_path")

@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 test "store and load persist across codemode calls" {
     provide { Qjs } {

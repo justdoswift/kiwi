@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Build sweetest for Linux amd64 (Debian 12 / glibc 2.36, matches the FHT task images)
+# Build kiwi for Linux amd64 (Debian 12 / glibc 2.36, matches the FHT task images)
 # inside a docker container. Uses (and creates on demand) a persistent builder container
-# named sweetest-builder that holds clang-16 and the Blood 0.0.26 Linux toolchain.
+# named kiwi-builder that holds clang-16 and the Blood 0.0.26 Linux toolchain.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-BUILDER="sweetest-builder"
+BUILDER="kiwi-builder"
 BLOOD_VERSION="0.0.28"
 BLOOD_TARBALL="/tmp/blood-linux-0.0.28-x86_64.tar.gz"
 BLOOD_URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
-OUT="${REPO}/build/sweetest-linux-amd64"
+OUT="${REPO}/build/kiwi-linux-amd64"
 
 if ! docker info >/dev/null 2>&1; then
   echo "docker is not running; start OrbStack/Docker first" >&2
@@ -42,7 +42,7 @@ if ! docker ps -a --format '{{.Names}}' | grep -qx "${BUILDER}"; then
   '
 fi
 
-echo "building sweetest for linux-amd64..."
-docker exec "${BUILDER}" bash -lc 'export PATH=/opt/blood:$PATH; export BLOOD_CC=clang-16; cd /work && blood build sweetest.main -o /work/build/sweetest-linux-amd64'
+echo "building kiwi for linux-amd64..."
+docker exec "${BUILDER}" bash -lc 'export PATH=/opt/blood:$PATH; export BLOOD_CC=clang-16; cd /work && blood build kiwi.main -o /work/build/kiwi-linux-amd64'
 ls -la "${OUT}"
 echo "done: ${OUT}"

@@ -6,6 +6,7 @@
 *.exp
 *.o
 *.obj
-/sweetest
+/kiwi
 /build/
-/jobs-sweetest/
+/jobs-kiwi/
+__pycache__/

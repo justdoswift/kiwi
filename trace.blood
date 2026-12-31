@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 /// Per-run JSONL tracer. One line per event, with seq, t_ms (elapsed since start), wall_ns.
 pub struct Tracer {
@@ -8,11 +8,11 @@ pub struct Tracer {
     pub seq: u64 = 0
 }
 
-/// Default log directory: $SWEETEST_LOG_DIR, else $HOME/.local/share/sweetest/logs, else "" (off).
+/// Default log directory: $KIWI_LOG_DIR, else $HOME/.local/share/kiwi/logs, else "" (off).
 pub fn trace_dir() -> str needs { std.sys.Env } {
-    if std.sys.Env.var("SWEETEST_LOG") is .Some(v) { if v == "0" { return "" } }
-    if std.sys.Env.var("SWEETEST_LOG_DIR") is .Some(d) { if d.len() > 0u64 { return d } }
-    if std.sys.Env.var("HOME") is .Some(h) { return "${h}/.local/share/sweetest/logs" }
+    if std.sys.Env.var("KIWI_LOG") is .Some(v) { if v == "0" { return "" } }
+    if std.sys.Env.var("KIWI_LOG_DIR") is .Some(d) { if d.len() > 0u64 { return d } }
+    if std.sys.Env.var("HOME") is .Some(h) { return "${h}/.local/share/kiwi/logs" }
     ""
 }
 
@@ -22,7 +22,7 @@ pub fn trace_open(dir: str, mode: str) -> Tracer needs { std.sys.Fs, std.sys.Clo
     let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { _ => false }
     let wall = std.time.wall_ns()
     let pid = std.sys.Process.pid()
-    let path = "${dir}/sweetest-${wall}-${std.text.show(pid)}-${mode}.jsonl"
+    let path = "${dir}/kiwi-${wall}-${std.text.show(pid)}-${mode}.jsonl"
     let made = try { std.sys.Fs.write(path, std.bytes.of_str(""))?; true } catch { _ => false }
     if !made { return tr }
     tr.enabled = true
@@ -70,7 +70,7 @@ pub fn trace_now_ms(tr: Tracer) -> u64 {
 
 test "trace writes jsonl events in a temp dir" {
     provide { std.sys.Host } {
-        let t = std.test.TempDir.with_prefix("sweetest")?
+        let t = std.test.TempDir.with_prefix("kiwi")?
         defer std.test.TempDir.close_quiet(move t)
         let dir = std.test.TempDir.path(t)
         let tr = trace_open(dir.clone(), "agent")

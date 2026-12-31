@@ -1,12 +1,12 @@
-# Sweetest FHT measurements
+# Kiwi FHT measurements
 
-All runs: `frontier-harness-eval/frontier-harness-eval@v1.1.0`, agent `sweetest_agent:SweetestAgent`,
+All runs: `frontier-harness-eval/frontier-harness-eval@v1.1.0`, agent `kiwi_agent:KiwiAgent`,
 model `magpie/openkodo/deepseek-v4.1-flash-1214` (gateway `openkodo/deepseek-v4.1-flash-1214`),
 `--ak timeout_sec=1200`, `-k 5 -n 5`, Linux amd64 binary built on Debian 12 (bookworm, clang-16).
 
-## n=5 (sweetest)
+## n=5 (kiwi)
 
-### bun-sourcemap-leak — job `jobs-sweetest/sweetest-bun-n5b` (after tool_calls comma fix)
+### bun-sourcemap-leak — job `jobs-kiwi/kiwi-bun-n5b` (after tool_calls comma fix)
 
 | trial | reward | failed | turns | elapsed_ms | prompt_tokens | completion_tokens |
 |---|---|---|---|---|---|---|
@@ -18,7 +18,7 @@ model `magpie/openkodo/deepseek-v4.1-flash-1214` (gateway `openkodo/deepseek-v4.
 
 - pass 0/5; failed mean **3.8** ([9,2,2,4,2]); turns mean 17.4; elapsed mean 332s; prompt mean 549,753; completion mean 27,315.
 
-### cargo-flight-dispatch — job `jobs-sweetest/sweetest-cargo-n5b` (after stream-retry fix)
+### cargo-flight-dispatch — job `jobs-kiwi/kiwi-cargo-n5b` (after stream-retry fix)
 
 | trial | reward | failed | turns | elapsed_ms | prompt_tokens | completion_tokens |
 |---|---|---|---|---|---|---|
@@ -41,27 +41,27 @@ model `magpie/openkodo/deepseek-v4.1-flash-1214` (gateway `openkodo/deepseek-v4.
 
 ## Comparison
 
-- bun: sweetest 0/5, failed mean 3.8 vs Sweet baseline 0/5, failed mean 2.4 (within/above baseline noise).
-- cargo: sweetest 0/5, failed mean 10.0 vs Sweet baseline 0/5, failed mean 7.4.
+- bun: kiwi 0/5, failed mean 3.8 vs Sweet baseline 0/5, failed mean 2.4 (within/above baseline noise).
+- cargo: kiwi 0/5, failed mean 10.0 vs Sweet baseline 0/5, failed mean 7.4.
 - Sweet + task-specific toolmode guidance (overfit to these two tasks): bun 3/5, cargo 5/5 (fht-variance-B).
-- Conclusion: sweetest (minimal agent, embedded QuickJS codemode, 0.0.94 harness prompts) does not beat the
+- Conclusion: kiwi (minimal agent, embedded QuickJS codemode, 0.0.94 harness prompts) does not beat the
   Sweet baseline on these two tasks; it matches on bun and is slightly worse on cargo. Both 0/5.
 
 ## Bugs found during measurement (fixed)
 
-1. Multiple tool_calls in one turn were joined without commas -> HTTP 400 `invalid character '{' after array element`. Fixed in agent.blood; first bun n=5 run (`sweetest-bun-n5`) was invalidated.
-2. Stream ending without finish_reason was treated as a final (empty) answer -> agent stopped with no output. Fixed: retry up to 3 times, then error. cargo run `sweetest-cargo-n5` (before fix) had 2 such early stops; rerun as `sweetest-cargo-n5b`.
+1. Multiple tool_calls in one turn were joined without commas -> HTTP 400 `invalid character '{' after array element`. Fixed in agent.blood; first bun n=5 run (`kiwi-bun-n5`) was invalidated.
+2. Stream ending without finish_reason was treated as a final (empty) answer -> agent stopped with no output. Fixed: retry up to 3 times, then error. cargo run `kiwi-cargo-n5` (before fix) had 2 such early stops; rerun as `kiwi-cargo-n5b`.
 
 ## Build notes
 
-- Linux binary: `build/sweetest-linux-amd64` (3.45MB), built in Debian 12 bookworm container with clang-16 and Blood 0.0.26 (glibc 2.36 matches the task images). A persistent builder container `sweetest-builder` holds clang-16 + `/opt/blood`.
-- Harbor adapter: `eval/harbor/sweetest_agent.py`.
+- Linux binary: `build/kiwi-linux-amd64` (3.45MB), built in Debian 12 bookworm container with clang-16 and Blood 0.0.26 (glibc 2.36 matches the task images). A persistent builder container `kiwi-builder` holds clang-16 + `/opt/blood`.
+- Harbor adapter: `eval/harbor/kiwi_agent.py`.
 
-## n=5 (sweetest v2, after web_fetch / streaming / sessions / CLI / syntax-repair / tool fixes)
+## n=5 (kiwi v2, after web_fetch / streaming / sessions / CLI / syntax-repair / tool fixes)
 
-Jobs: `jobs-sweetest/sweetest-bun-v2`, `jobs-sweetest/sweetest-cargo-v2`. Same task, model, timeout (1200s), -k 5 -n 5, Linux binary rebuilt 2026-12-30 (3.55MB).
+Jobs: `jobs-kiwi/kiwi-bun-v2`, `jobs-kiwi/kiwi-cargo-v2`. Same task, model, timeout (1200s), -k 5 -n 5, Linux binary rebuilt 2026-12-30 (3.55MB).
 
-### bun-sourcemap-leak — job `jobs-sweetest/sweetest-bun-v2`
+### bun-sourcemap-leak — job `jobs-kiwi/kiwi-bun-v2`
 
 | trial | reward | failed | turns | elapsed_ms | prompt_tokens | completion_tokens |
 |---|---|---|---|---|---|---|
@@ -73,7 +73,7 @@ Jobs: `jobs-sweetest/sweetest-bun-v2`, `jobs-sweetest/sweetest-cargo-v2`. Same t
 
 - pass 0/5; failed mean **3.4** ([9,2,2,2,2]); turns mean 13.0; elapsed mean 366s; prompt mean 237,759; completion mean 21,721.
 
-### cargo-flight-dispatch — job `jobs-sweetest/sweetest-cargo-v2`
+### cargo-flight-dispatch — job `jobs-kiwi/kiwi-cargo-v2`
 
 | trial | reward | failed | turns | elapsed_ms | prompt_tokens | completion_tokens |
 |---|---|---|---|---|---|---|
@@ -86,7 +86,7 @@ Jobs: `jobs-sweetest/sweetest-bun-v2`, `jobs-sweetest/sweetest-cargo-v2`. Same t
 - pass 0/5; failed mean **7.8** ([7,8,8,8,8]); turns mean 17.4; elapsed mean 510s; prompt mean 572,471; completion mean 45,481.
 - 0 stream_retry; 7 compact events (SqUZovy, turns 20-25); no subagent calls.
 
-### v1 (previous sweetest) vs v2
+### v1 (previous kiwi) vs v2
 
 | task | v1 pass / failed mean | v2 pass / failed mean |
 |---|---|---|
@@ -96,9 +96,9 @@ Jobs: `jobs-sweetest/sweetest-bun-v2`, `jobs-sweetest/sweetest-cargo-v2`. Same t
 Both still pass 0/5 on these two tasks; failed counts fell slightly (bun 3.8->3.4, cargo 10.0->7.8).
 Sweet 0.0.94 baseline for reference: bun 2.4, cargo 7.4.
 
-## n=5 (sweetest v3: added Sweet 0.0.94 codemode tool docs to the system prompt; read 1-based; bash timeout seconds)
+## n=5 (kiwi v3: added Sweet 0.0.94 codemode tool docs to the system prompt; read 1-based; bash timeout seconds)
 
-Job: `jobs-sweetest/sweetest-cargo-v3`, task `terminal-bench/cargo-flight-dispatch`, same model / timeout / -k 5 -n 5. Linux binary rebuilt 2026-12-30 15:00 (3.55MB).
+Job: `jobs-kiwi/kiwi-cargo-v3`, task `terminal-bench/cargo-flight-dispatch`, same model / timeout / -k 5 -n 5. Linux binary rebuilt 2026-12-30 15:00 (3.55MB).
 
 | trial | reward | failed | turns | elapsed_ms | prompt_tokens | completion_tokens |
 |---|---|---|---|---|---|---|
@@ -114,7 +114,7 @@ Job: `jobs-sweetest/sweetest-cargo-v3`, task `terminal-bench/cargo-flight-dispat
 
 ### cargo comparison (baseline / v2 / v3)
 
-| metric | Sweet 0.0.94 baseline | sweetest v2 | sweetest v3 |
+| metric | Sweet 0.0.94 baseline | kiwi v2 | kiwi v3 |
 |---|---|---|---|
 | turns (requests) | 10.0 | 17.4 | **13.6** (11.25 without outlier) |
 | prompt tokens/req | 31,788 | 32,900 | 31,006 |
@@ -125,9 +125,9 @@ Job: `jobs-sweetest/sweetest-cargo-v3`, task `terminal-bench/cargo-flight-dispat
 
 - Adding the codemode tool docs cut cargo turns from 17.4 to 13.6 and elapsed from 510s to 341s (single job run, 5 concurrent, so fairer than v2's 10-container run). Pass rate unchanged (0/5); failed count 8.0 vs baseline 7.4.
 
-## n=5 (sweetest v4: transient reminders, rules batching hint, compaction skip already-clipped)
+## n=5 (kiwi v4: transient reminders, rules batching hint, compaction skip already-clipped)
 
-Job: `jobs-sweetest/sweetest-cargo-v4`, task `terminal-bench/cargo-flight-dispatch`, same model / timeout / -k 5 -n 5. Linux binary rebuilt 2026-12-30 15:27 (3.55MB).
+Job: `jobs-kiwi/kiwi-cargo-v4`, task `terminal-bench/cargo-flight-dispatch`, same model / timeout / -k 5 -n 5. Linux binary rebuilt 2026-12-30 15:27 (3.55MB).
 
 | trial | reward | failed | turns | elapsed_ms | prompt_tokens | completion_tokens |
 |---|---|---|---|---|---|---|
@@ -155,16 +155,16 @@ Job: `jobs-sweetest/sweetest-cargo-v4`, task `terminal-bench/cargo-flight-dispat
 
 ### Root causes of the gap (deep dive)
 
-1. **Missing codemode tool docs in system prompt** (v2 -> v3): Sweet 0.0.94 ships a 13,305-char `<codemode>` section (per-tool descriptions + promptGuidelines + TS declarations + example result shapes); sweetest v2 only had a one-line summary. The model fell back to `cat/sed/python heredoc` exploration via bash. Adding an adapted 5,601-char tools section cut turns 17.4 -> 13.6 and elapsed 510 -> 341s.
-2. **Reminders persisted into history** (v3 -> v4): sweetest pushed progress/time reminder system messages permanently into `msgs` (13 in the 23-turn outlier, 59 messages total); Sweet 0.0.94 injects them only into the current request payload (`before_provider_request`), never in the transcript. Fixed => transient, turns 13.6 -> 12.2 and no outlier (>15 turns) this run; turn sd 5.46 -> 1.64.
+1. **Missing codemode tool docs in system prompt** (v2 -> v3): Sweet 0.0.94 ships a 13,305-char `<codemode>` section (per-tool descriptions + promptGuidelines + TS declarations + example result shapes); kiwi v2 only had a one-line summary. The model fell back to `cat/sed/python heredoc` exploration via bash. Adding an adapted 5,601-char tools section cut turns 17.4 -> 13.6 and elapsed 510 -> 341s.
+2. **Reminders persisted into history** (v3 -> v4): kiwi pushed progress/time reminder system messages permanently into `msgs` (13 in the 23-turn outlier, 59 messages total); Sweet 0.0.94 injects them only into the current request payload (`before_provider_request`), never in the transcript. Fixed => transient, turns 13.6 -> 12.2 and no outlier (>15 turns) this run; turn sd 5.46 -> 1.64.
 3. **Missing Sweet `rules` line**: "Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls." Added to prompt in v4.
 4. **Compaction bug** (v3): re-clipped already-clipped tool content every turn (`compacted:3` with `chars_before == chars_after`). Fixed to skip content containing "chars omitted" -> 0 compact events in v4.
-5. **v3 23-turn outlier** was model behavior: turns 5-18 spent writing/debugging its own /tmp/analyze.py via bash python heredocs + sed (shadowed module names, mis-fixed reserve), and probed `/tmp/sweetest-instruction.txt` + `/opt/sweetest` for hidden tests; first edit at turn 19. Baseline Sweet trials also did python exploration (turns 4-7) before editing at turns 8-10, just fewer iterations.
-6. **Remaining deltas**: sweetest prompt still lacks Sweet's `docs` (1,095 chars, Pi docs), `model` (129), `cwd` (17) and the full TS-declaration tool docs (5.6k vs 13.3k chars, mostly because Sweet lists ego_browser/workspace_snapshot tools we don't have); tool results return JSON objects with `output` field whereas Sweet's read/edit/write return plain strings. Pass rate 0/5 and failed mean 8.0 vs 7.4 unchanged across v2-v4.
+5. **v3 23-turn outlier** was model behavior: turns 5-18 spent writing/debugging its own /tmp/analyze.py via bash python heredocs + sed (shadowed module names, mis-fixed reserve), and probed `/tmp/kiwi-instruction.txt` + `/opt/kiwi` for hidden tests; first edit at turn 19. Baseline Sweet trials also did python exploration (turns 4-7) before editing at turns 8-10, just fewer iterations.
+6. **Remaining deltas**: kiwi prompt still lacks Sweet's `docs` (1,095 chars, Pi docs), `model` (129), `cwd` (17) and the full TS-declaration tool docs (5.6k vs 13.3k chars, mostly because Sweet lists ego_browser/workspace_snapshot tools we don't have); tool results return JSON objects with `output` field whereas Sweet's read/edit/write return plain strings. Pass rate 0/5 and failed mean 8.0 vs 7.4 unchanged across v2-v4.
 
-## n=5 (sweetest v5: edit returns changed-lines diff, write returns lines/bytes)
+## n=5 (kiwi v5: edit returns changed-lines diff, write returns lines/bytes)
 
-Job: `jobs-sweetest/sweetest-cargo-v5`, task `terminal-bench/cargo-flight-dispatch`, same model / timeout / -k 5 -n 5. Linux binary 3.60MB (commit f6f12cd).
+Job: `jobs-kiwi/kiwi-cargo-v5`, task `terminal-bench/cargo-flight-dispatch`, same model / timeout / -k 5 -n 5. Linux binary 3.60MB (commit f6f12cd).
 
 | trial | reward | failed | turns | elapsed_ms | prompt_tokens | completion_tokens |
 |---|---|---|---|---|---|---|
@@ -182,9 +182,9 @@ Job: `jobs-sweetest/sweetest-cargo-v5`, task `terminal-bench/cargo-flight-dispat
 - Same model behaviour as the v3 outlier: the model re-runs its own python analysis scripts questioning the reserve/empty-weight semantics rather than editing. Not a harness turn overhead.
 - All five still fail the same 8 tests (reward 0).
 
-## n=5 (sweetest v6: read returns plain text like Sweet 0.0.94)
+## n=5 (kiwi v6: read returns plain text like Sweet 0.0.94)
 
-Job: `jobs-sweetest/sweetest-cargo-v6`, task `terminal-bench/cargo-flight-dispatch`, same model / timeout / -k 5 -n 5. Linux binary 3.59MB (commit 502eb90).
+Job: `jobs-kiwi/kiwi-cargo-v6`, task `terminal-bench/cargo-flight-dispatch`, same model / timeout / -k 5 -n 5. Linux binary 3.59MB (commit 502eb90).
 
 | trial | reward | failed | turns | elapsed_ms | prompt_tokens | completion_tokens |
 |---|---|---|---|---|---|---|
@@ -199,9 +199,9 @@ Job: `jobs-sweetest/sweetest-cargo-v6`, task `terminal-bench/cargo-flight-dispat
 - read now returns the file text as a string (with `[N more lines in file. Use offset=X to continue.]` when truncated); 0 nested tool errors across all 5 trials, model adapted (`text(t)` / split on string).
 - No turn reduction vs v4; remaining gap to baseline is ~1.8 turns, within noise at n=5 (Welch t=1.29).
 
-## FHT top-10 (sweetest 0.0.1 baseline) — 2026-12-30
+## FHT top-10 (kiwi 0.0.1 baseline) — 2026-12-30
 
-Job: `jobs-sweetest/sweetest-top10` (30 min total, 4 concurrent, -k 1). Binary: 0.0.1 (build/sweetest-linux-amd64, 2026-12-30 16:36). Model `magpie/openkodo/deepseek-v4.1-flash-1214`, `timeout_sec=1200`, `-e docker --override-storage-mb 32768`. Tasks = the fixed FHT-10 set used in Sweet's `fht-*-top10` jobs.
+Job: `jobs-kiwi/kiwi-top10` (30 min total, 4 concurrent, -k 1). Binary: 0.0.1 (build/kiwi-linux-amd64, 2026-12-30 16:36). Model `magpie/openkodo/deepseek-v4.1-flash-1214`, `timeout_sec=1200`, `-e docker --override-storage-mb 32768`. Tasks = the fixed FHT-10 set used in Sweet's `fht-*-top10` jobs.
 
 | task | reward | passed | failed | turns | sec |
 |---|---|---|---|---|---|
@@ -228,13 +228,13 @@ normalize every trial to a reference model speed:
 
     norm_s = turns * TTFT_REF + completion_tokens / TPS_REF + tool_s
 
-- TTFT_REF = 6.4s per request (median ttft of sweetest-top10, 202 requests)
+- TTFT_REF = 6.4s per request (median ttft of kiwi-top10, 202 requests)
 - TPS_REF  = 177.5 tok/s (total completion tokens / total generation seconds of that run)
 - tool_s   = measured tool execution time (model-independent)
 
 Script: `eval/normalize_speed.py <job-dir>`.
 
-### sweetest-top10 (0.0.1 baseline)
+### kiwi-top10 (0.0.1 baseline)
 
 | task | turns | raw_s | ttft_s | gen_s | tool_s | ct | norm_s |
 |---|---|---|---|---|---|---|---|
@@ -265,8 +265,8 @@ Script: `eval/normalize_speed.py <job-dir>`.
 
 ## 0.0.3 top-10 rerun (2026-12-30) — speed changes
 
-Job \`jobs-sweetest/sweetest-top10-v003\`; same 10 tasks, same model/gateway (\`magpie/openkodo/deepseek-v4.1-flash-1214\`), \`timeout_sec=1200\`, \`-k 1 -n 4\`.
-0.0.3 changes: compact threshold 60k->200k tokens, compact keep_last 8->16, compact tool chars 4k->8k; single blocking wait guidance instead of sleep-20 polls; progress reminder only after 2 silent turns and >=60s (switch \`SWEETEST_PROGRESS_REMINDER=0\`); adapter default max_turns 40->60.
+Job \`jobs-kiwi/kiwi-top10-v003\`; same 10 tasks, same model/gateway (\`magpie/openkodo/deepseek-v4.1-flash-1214\`), \`timeout_sec=1200\`, \`-k 1 -n 4\`.
+0.0.3 changes: compact threshold 60k->200k tokens, compact keep_last 8->16, compact tool chars 4k->8k; single blocking wait guidance instead of sleep-20 polls; progress reminder only after 2 silent turns and >=60s (switch \`KIWI_PROGRESS_REMINDER=0\`); adapter default max_turns 40->60.
 
 | task | 0.0.1 reward | 0.0.3 reward | 0.0.1 turns | 0.0.3 turns | 0.0.1 norm | 0.0.3 norm | 0.0.1 compacts | 0.0.3 compacts |
 |---|---|---|---|---|---|---|---|---|
@@ -289,7 +289,7 @@ Quality: pass count unchanged 7/10; pass set swapped batched-eval-parity 1->0 (m
 
 ## 0.0.3 n=3 recheck on the two flipped tasks (2026-12-30)
 
-Job \`jobs-sweetest/sweetest-flips-v003-n3\`; \`-k 3 -n 3\`, same model/gateway, \`timeout_sec=1200\`, binary 0.0.3.
+Job \`jobs-kiwi/kiwi-flips-v003-n3\`; \`-k 3 -n 3\`, same model/gateway, \`timeout_sec=1200\`, binary 0.0.3.
 
 | task | trial | reward | failed | turns | raw_s | norm_s |
 |---|---|---|---|---|---|---|
@@ -307,8 +307,8 @@ Job \`jobs-sweetest/sweetest-flips-v003-n3\`; \`-k 3 -n 3\`, same model/gateway,
 
 ## 0.0.4 top-10 rerun (2026-12-30) — image input + max_tokens 32768
 
-Job `jobs-sweetest/sweetest-top10-v004`; same 10 tasks, model/gateway (`magpie/openkodo/deepseek-v4.1-flash-1214`), `timeout_sec=1200`, `-k 1 -n 4`.
-0.0.4 changes: `tools.read` on image files now attaches an `image_url` content block to the tool result (base64 data URL) so the model sees the image directly; default `max_tokens` 8192 -> 32768; `SWEETEST_REASONING_EFFORT` env knob added (unset by default).
+Job `jobs-kiwi/kiwi-top10-v004`; same 10 tasks, model/gateway (`magpie/openkodo/deepseek-v4.1-flash-1214`), `timeout_sec=1200`, `-k 1 -n 4`.
+0.0.4 changes: `tools.read` on image files now attaches an `image_url` content block to the tool result (base64 data URL) so the model sees the image directly; default `max_tokens` 8192 -> 32768; `KIWI_REASONING_EFFORT` env knob added (unset by default).
 
 | task | 0.0.3 reward | 0.0.4 reward | 0.0.3 turns | 0.0.4 turns | 0.0.3 norm | 0.0.4 norm | 0.0.3 tool | 0.0.4 tool |
 |---|---|---|---|---|---|---|---|---|
@@ -330,9 +330,9 @@ Image tasks: code-from-image 36 turns/597s -> 8 turns/81s; chess-best-move 32 tu
 Gateway log for the run: 131 requests, 1 failed try `502 room` (32768 cap still hit by one 51k-reasoning request; adaptive, 261s wasted before the gateway retry) — raising max_tokens to 65536 would cover that case.
 Quality unchanged 7/10; batched-eval-parity still 0/1 (n=3 recheck was 2/3), bun/cargo still 0/1 with the same failing tests.
 
-## 0.0.4 P2 A/B: SWEETEST_REASONING_EFFORT=none (2026-12-30/31)
+## 0.0.4 P2 A/B: KIWI_REASONING_EFFORT=none (2026-12-30/31)
 
-Job `jobs-sweetest/sweetest-top10-v004-effnone`; same 10 tasks, model/gateway, `timeout_sec=1200`, `-k 1 -n 4`, `--ak reasoning_effort=none` (gateway routing log confirms effort=none and reasoning tokens = 0 for all 341 requests).
+Job `jobs-kiwi/kiwi-top10-v004-effnone`; same 10 tasks, model/gateway, `timeout_sec=1200`, `-k 1 -n 4`, `--ak reasoning_effort=none` (gateway routing log confirms effort=none and reasoning tokens = 0 for all 341 requests).
 
 | task | reward | failed | turns | norm_s |
 |---|---|---|---|---|
@@ -349,11 +349,11 @@ Job `jobs-sweetest/sweetest-top10-v004-effnone`; same 10 tasks, model/gateway, `
 
 Totals: passed **3/10** (default 7/10); turns 340 (default 131); ct 166775 (default 316565); tool 864s; norm 3979s (default 3126s); raw 4026s.
 Model speed this run: ttft median 6.7s (x1.05), gen 220.3 tok/s (x0.81 faster).
-Conclusion: reasoning is load-bearing. Turning it off cuts generation time 3x but the model flails (turns 131->340, 4 tasks hit the 60-turn cap), loses 4 passing tasks, and normalized time gets worse. Keep effort unset (default) for sweetest.
+Conclusion: reasoning is load-bearing. Turning it off cuts generation time 3x but the model flails (turns 131->340, 4 tasks hit the 60-turn cap), loses 4 passing tasks, and normalized time gets worse. Keep effort unset (default) for kiwi.
 
-## 0.0.4 P2 A/B: SWEETEST_REASONING_EFFORT=low (2026-12-31)
+## 0.0.4 P2 A/B: KIWI_REASONING_EFFORT=low (2026-12-31)
 
-Job `jobs-sweetest/sweetest-top10-v004-efflow`; same 10 tasks, model/gateway, `timeout_sec=1200`, `-k 1 -n 4`, `--ak reasoning_effort=low` (gateway routing log confirms effort=low for all 111 requests; reasoning share 0.70 vs 0.79 default).
+Job `jobs-kiwi/kiwi-top10-v004-efflow`; same 10 tasks, model/gateway, `timeout_sec=1200`, `-k 1 -n 4`, `--ak reasoning_effort=low` (gateway routing log confirms effort=low for all 111 requests; reasoning share 0.70 vs 0.79 default).
 
 | task | reward | failed | turns | norm_s |
 |---|---|---|---|---|
@@ -384,7 +384,7 @@ Conclusion: none is clearly harmful (3/10, turns explode). low keeps 7/10 while 
 
 ## 0.0.4 单改动独立 FHT（2026-12-31，default high 基线 ff35a8b）
 
-Each arm = base `ff35a8b` (reasoning_effort default high) + exactly one change; 10 tasks, same model/gateway, `timeout_sec=1200`, `-k 1 -n 4`, binary built per branch. Jobs: `sweetest-top10-v004-{base,maxtok,batch,sleep,finish}`.
+Each arm = base `ff35a8b` (reasoning_effort default high) + exactly one change; 10 tasks, same model/gateway, `timeout_sec=1200`, `-k 1 -n 4`, binary built per branch. Jobs: `kiwi-top10-v004-{base,maxtok,batch,sleep,finish}`.
 
 | arm | change | pass | turns | ct | tool_s | norm_s | raw_s |
 |---|---|---|---|---|---|---|---|
@@ -422,12 +422,12 @@ Decision: keep only `max_tokens 65536` on top of `reasoning_effort=high` default
 
 ## 0.0.5 Noodle-style review stage A/B (2026-12-31)
 
-Same 10 tasks, model `magpie/openkodo/deepseek-v4.1-flash-1214`, `timeout_sec=1200`, `-k 1 -n 4`, binary `8dc3b3a` + review feature `3ed7648`; jobs `sweetest-top10-v005-{base,review}` (review arm: `--ak review=true` -> `SWEETEST_REVIEW=1`). Base confirmed no `review_start` in traces; review arm confirmed reviewer subagent traces.
+Same 10 tasks, model `magpie/openkodo/deepseek-v4.1-flash-1214`, `timeout_sec=1200`, `-k 1 -n 4`, binary `8dc3b3a` + review feature `3ed7648`; jobs `kiwi-top10-v005-{base,review}` (review arm: `--ak review=true` -> `KIWI_REVIEW=1`). Base confirmed no `review_start` in traces; review arm confirmed reviewer subagent traces.
 
 | arm | pass | turns | ct | tool_s | norm_s | raw_s |
 |---|---|---|---|---|---|---|
 | base (review off) | 6/10 | 213 | 374060 | 646 | 4116 | 4260 |
-| review (SWEETEST_REVIEW=1) | 6/10 | 174 | 510508 | 1057 | 5047 | 6365 |
+| review (KIWI_REVIEW=1) | 6/10 | 174 | 510508 | 1057 | 5047 | 6365 |
 
 Per-task reward/turns:
 | task | base | review |
@@ -450,4 +450,4 @@ Findings:
 - Speed clearly worse: norm 4116 -> 5047 (+23%) even excluding reviewer, plus ~1334s reviewer request time; adaptive hit its 900s task timeout during review and circuit/caffe hit 1200s command timeouts.
 - Model speed in the review window was also slower (ttft median 11.7s x1.83 vs 8.5s x1.32), so the wall-clock gap is partly gateway variance, but the normalized metric already adjusts for that.
 
-Decision: revert the review stage (keep `SWEETEST_REVIEW` code out); 0.0.5 remains `reasoning_effort` pass-through + `max_tokens` 65536.
+Decision: revert the review stage (keep `KIWI_REVIEW` code out); 0.0.5 remains `reasoning_effort` pass-through + `max_tokens` 65536.

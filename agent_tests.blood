@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 priv fn agent_sse_line(data: str) -> str {
     let s = "data: "
@@ -19,11 +19,11 @@ priv fn agent_find_trace(dir: str) -> str needs { std.sys.Fs } fails { std.sys.I
 
 test "agent loop traces a tool turn into a temp dir" {
     provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
-        let t = std.test.TempDir.with_prefix("sweetest")?
+        let t = std.test.TempDir.with_prefix("kiwi")?
         defer std.test.TempDir.close_quiet(move t)
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
-            std.sys.Env.TestControl.set("SWEETEST_LOG_DIR", dir.clone())
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
             provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
                 let body1 = ""
                 std.text.push(mut body1, agent_sse_line(r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":null,"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"codemode","arguments":"{\"code\":\"const r = await tools.bash({command: \\\"echo hi\\\"}); text(r.output.trim())\"}"}}]}}]}"#))
@@ -57,11 +57,11 @@ test "agent loop traces a tool turn into a temp dir" {
 
 test "agent loop returns final content and traces request timing" {
     provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
-        let t = std.test.TempDir.with_prefix("sweetest")?
+        let t = std.test.TempDir.with_prefix("kiwi")?
         defer std.test.TempDir.close_quiet(move t)
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
-            std.sys.Env.TestControl.set("SWEETEST_LOG_DIR", dir.clone())
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
             provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
                 let body = ""
                 std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"done"}}]}"#))
@@ -86,12 +86,12 @@ test "agent loop returns final content and traces request timing" {
 
 test "agent retries 5xx responses then reports an error" {
     provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
-        let t = std.test.TempDir.with_prefix("sweetest")?
+        let t = std.test.TempDir.with_prefix("kiwi")?
         defer std.test.TempDir.close_quiet(move t)
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
-            std.sys.Env.TestControl.set("SWEETEST_LOG_DIR", dir.clone())
-            std.sys.Env.TestControl.set("SWEETEST_RETRY_BASE_MS", "0")
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
+            std.sys.Env.TestControl.set("KIWI_RETRY_BASE_MS", "0")
             provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
                 http.ClientStubCtrl.on_post("/v1/chat/completions", 500u16, "{\"error\":\"boom\"}")
                 let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }

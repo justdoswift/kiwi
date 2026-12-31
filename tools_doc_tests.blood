@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 test "system prompt includes codemode tool docs" {
     let sp = system_prompt(0u64)
@@ -12,7 +12,7 @@ test "system prompt includes codemode tool docs" {
 
 test "read offset is 1-based" {
     provide { std.sys.Host } {
-        let t = std.test.TempDir.with_prefix("sweetest")?
+        let t = std.test.TempDir.with_prefix("kiwi")?
         defer std.test.TempDir.close_quiet(move t)
         let f = std.test.TempDir.join(t, "r.txt")?
         let p = json_escape(f)

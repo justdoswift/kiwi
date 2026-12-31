@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 /// LLM endpoint settings (OpenAI-compatible chat completions).
 pub struct LlmConfig {

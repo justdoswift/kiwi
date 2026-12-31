@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 pub fn codemode_tool_json() -> str {
     r#"{"type":"function","function":{"name":"codemode","description":"Run JavaScript (async) in a sandboxed QuickJS runtime. Use text(...) to print output. Inside the script you can await tools.bash({command, timeout_ms?, background?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}) or tools.edit({path, edits:[{old,new}]}), tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?}), tools.checklist({todos:[{text,status}]}), tools.web_fetch({url, max_chars?, find?}) to read a URL as clean Markdown. read returns the file text as a string (for image files the image is attached to the tool result so you can see it directly); the other tools return a JSON object. Use store(key, value) / load(key) for small JSON values that must survive between codemode calls. Do many tool calls in one script to save round trips.","parameters":{"type":"object","properties":{"code":{"type":"string","description":"JavaScript source to execute. Use await tools.X(...) for tools and text(...) to produce output."}},"required":["code"]}}}"#
@@ -19,7 +19,7 @@ pub fn subagent_guidance() -> str {
 }
 
 pub fn system_prompt(budget_sec: u64) -> str {
-    let s = "You are a coding assistant running inside Sweetest, a coding agent harness. Help users inspect files, run commands, and modify code."
+    let s = "You are a coding assistant running inside Kiwi, a coding agent harness. Help users inspect files, run commands, and modify code."
     std.text.push(mut s, "
 
 ## Tools
@@ -83,7 +83,7 @@ You have about ${std.text.show(budget_sec)} seconds for this task. Plan so the r
 pub fn build_request_body(cfg: LlmConfig, messages_json: str, tools_json: str) -> str needs { std.sys.Env } {
     let m = json_escape(cfg.model)
     let mt = std.text.show(cfg.max_tokens)
-    let effort = env_or("SWEETEST_REASONING_EFFORT", "")
+    let effort = env_or("KIWI_REASONING_EFFORT", "")
     let ef = if effort.len() > 0u64 { ",\"reasoning_effort\":${json_escape(effort)}" } else { "" }
     "{\"model\":${m},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":${mt}${ef},\"messages\":[${messages_json}],\"tools\":${tools_json}}"
 }
@@ -129,7 +129,7 @@ priv fn parse_eval(out: str) -> EvalInfo {
 }
 
 priv fn env_budget_sec() -> u64 needs { std.sys.Env } {
-    if std.sys.Env.var("SWEETEST_TIME_BUDGET_SEC") is .Some(v) { if (std.num.parse_u64(v) ?? 0u64) > 0u64 { return std.num.parse_u64(v) ?? 0u64 } }
+    if std.sys.Env.var("KIWI_TIME_BUDGET_SEC") is .Some(v) { if (std.num.parse_u64(v) ?? 0u64) > 0u64 { return std.num.parse_u64(v) ?? 0u64 } }
     if std.sys.Env.var("SWEET_TIME_BUDGET_SEC") is .Some(v) { if (std.num.parse_u64(v) ?? 0u64) > 0u64 { return std.num.parse_u64(v) ?? 0u64 } }
     0u64
 }
@@ -175,7 +175,7 @@ pub fn compact_tool_messages(mut msgs: Vec<str>, keep_last: u64, max_chars: u64)
 }
 
 pub fn subagent_system_prompt() -> str {
-    let s = "You are a subagent inside Sweetest, a coding agent harness. You have one tool, codemode: run JavaScript (async) in a QuickJS sandbox; inside it call await tools.bash/read/write/edit/search/checklist and text(...) to report output."
+    let s = "You are a subagent inside Kiwi, a coding agent harness. You have one tool, codemode: run JavaScript (async) in a QuickJS sandbox; inside it call await tools.bash/read/write/edit/search/checklist and text(...) to report output."
     std.text.push(mut s, "\n\nDo the task you were given completely and verify it, then reply with a concise report of what you found or changed (paths, line numbers, key facts, anything left undone). You have no conversation history from the parent: work only from the prompt.")
     std.text.push(mut s, "\n\n")
     std.text.push(mut s, codemode_syntax_guidance())
@@ -192,9 +192,9 @@ pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs 
     run_agent_ex(cfg, user_prompt, max_turns, 0u64, "")?
 }
 
-/// CLI entry: streams content deltas to stderr when it is a TTY (or SWEETEST_STREAM=1), like before events existed.
+/// CLI entry: streams content deltas to stderr when it is a TTY (or KIWI_STREAM=1), like before events existed.
 pub fn run_agent_ex(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64, session_path: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
-    let stream_env = env_or("SWEETEST_STREAM", "auto")
+    let stream_env = env_or("KIWI_STREAM", "auto")
     let stream_on = if stream_env == "1" { true } else if stream_env == "0" { false } else { std.sys.Stdio.is_tty(2) }
     run_agent_ex_sink(cfg, user_prompt, max_turns, depth, session_path, |kind: str, data: str| -> bool {
         if kind == "text.delta" {
@@ -275,11 +275,11 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     let sent50 = false
     let sent75 = false
     let sent90 = false
-    let compact_at = std.num.parse_u64(env_or("SWEETEST_COMPACT_AT_TOKENS", "200000")) ?? 200000u64
-    let compact_tool_chars = std.num.parse_u64(env_or("SWEETEST_COMPACT_TOOL_CHARS", "8000")) ?? 8000u64
+    let compact_at = std.num.parse_u64(env_or("KIWI_COMPACT_AT_TOKENS", "200000")) ?? 200000u64
+    let compact_tool_chars = std.num.parse_u64(env_or("KIWI_COMPACT_TOOL_CHARS", "8000")) ?? 8000u64
     let last_prompt_tokens = 0u64
     let silent_turns = 0u64
-    let reminder_on = env_or("SWEETEST_PROGRESS_REMINDER", "1") != "0"
+    let reminder_on = env_or("KIWI_PROGRESS_REMINDER", "1") != "0"
     // max_turns == 0 means no turn limit (time budget is the guard, as in Sweet).
     while max_turns == 0u64 || turn < max_turns {
         turn += 1u64
@@ -324,7 +324,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
         let r = LlmReply {}
         let attempt = 0u64
         let max_attempts = 5u64
-        let retry_base_ms = std.num.parse_u64(env_or("SWEETEST_RETRY_BASE_MS", "1000")) ?? 1000u64
+        let retry_base_ms = std.num.parse_u64(env_or("KIWI_RETRY_BASE_MS", "1000")) ?? 1000u64
         let got_reply = false
         while attempt < max_attempts && !got_reply {
             attempt += 1u64

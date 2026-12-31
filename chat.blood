@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
     if std.sys.Env.var(name) is .Some(v) { if v.len() > 0u64 { return v.clone() } }
@@ -15,9 +15,9 @@ pub fn simple_chat_body(model: str, prompt: str, max_tokens: u64) -> str {
 
 pub fn smoke_chat(prompt: str) -> str needs { http.Client, std.sys.Env, LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply } {
     let cfg = LlmConfig {
-        base_url: env_or("SWEETEST_BASE_URL", "http://127.0.0.1:3425/v1"),
-        api_key: env_or("SWEETEST_API_KEY", "magpie"),
-        model: env_or("SWEETEST_MODEL", "openkodo/deepseek-v4.1-flash-1214"),
+        base_url: env_or("KIWI_BASE_URL", "http://127.0.0.1:3425/v1"),
+        api_key: env_or("KIWI_API_KEY", "magpie"),
+        model: env_or("KIWI_MODEL", "openkodo/deepseek-v4.1-flash-1214"),
         max_tokens: 256u64,
     }
     let body = simple_chat_body(cfg.model, prompt, cfg.max_tokens)

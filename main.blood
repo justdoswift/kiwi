@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 @repr(transparent)
 pub struct QjsHandle {
@@ -70,23 +70,23 @@ pub fn eval_js(h: QjsHandle, code: str, timeout_ms: u32) -> str needs { Qjs } fa
 }
 
 pub fn version_text() -> str {
-    "sweetest 0.0.7"
+    "kiwi 0.0.7"
 }
 
 pub fn help_text() -> str {
-    let s = "sweetest 0.0.7 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
+    let s = "kiwi 0.0.7 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
     std.text.push(mut s, "Usage:\n")
-    std.text.push(mut s, "  sweetest agent [--session <id>] [--resume <id>] [--max-turns N] <prompt> [max_turns]\n")
-    std.text.push(mut s, "  sweetest chat <prompt>\n")
-    std.text.push(mut s, "  sweetest repl\n")
-    std.text.push(mut s, "  sweetest tui [--continue [session_id]] [--session <id>] [--resume <id>] [--max-turns N]\n")
-    std.text.push(mut s, "  sweetest sessions\n")
-    std.text.push(mut s, "  sweetest skills\n")
-    std.text.push(mut s, "  sweetest serve --stdio\n")
-    std.text.push(mut s, "  sweetest js\n")
-    std.text.push(mut s, "  sweetest --version | --help\n\n")
+    std.text.push(mut s, "  kiwi agent [--session <id>] [--resume <id>] [--max-turns N] <prompt> [max_turns]\n")
+    std.text.push(mut s, "  kiwi chat <prompt>\n")
+    std.text.push(mut s, "  kiwi repl\n")
+    std.text.push(mut s, "  kiwi tui [--continue [session_id]] [--session <id>] [--resume <id>] [--max-turns N]\n")
+    std.text.push(mut s, "  kiwi sessions\n")
+    std.text.push(mut s, "  kiwi skills\n")
+    std.text.push(mut s, "  kiwi serve --stdio\n")
+    std.text.push(mut s, "  kiwi js\n")
+    std.text.push(mut s, "  kiwi --version | --help\n\n")
     std.text.push(mut s, "Commands:\n")
-    std.text.push(mut s, "  agent     Run the coding agent loop on a prompt; traces go to $$SWEETEST_LOG_DIR (or ~/.local/share/sweetest/logs)\n")
+    std.text.push(mut s, "  agent     Run the coding agent loop on a prompt; traces go to $$KIWI_LOG_DIR (or ~/.local/share/kiwi/logs)\n")
     std.text.push(mut s, "  chat      One streaming chat completion (smoke test)\n")
     std.text.push(mut s, "  repl      Interactive multi-turn session (default when run in a terminal with no arguments)\n")
     std.text.push(mut s, "  tui       Full-screen terminal UI (transcript, input box, streaming, tool calls)\n")
@@ -100,17 +100,17 @@ pub fn help_text() -> str {
     std.text.push(mut s, "  --continue [id]  Continue the given session, or the latest session when id is omitted\n")
     std.text.push(mut s, "  --max-turns N    Turn limit (default unlimited; a trailing numeric argument also works)\n\n")
     std.text.push(mut s, "Environment:\n")
-    std.text.push(mut s, "  SWEETEST_BASE_URL / SWEETEST_API_KEY / SWEETEST_MODEL   OpenAI-compatible endpoint (default http://127.0.0.1:3425/v1, magpie, openkodo/deepseek-v4.1-flash-1214)\n")
-    std.text.push(mut s, "  SWEETEST_LOG_DIR          Trace directory (SWEETEST_LOG=0 disables tracing)\n")
-    std.text.push(mut s, "  SWEETEST_SESSION_DIR      Session directory (default ~/.local/share/sweetest/sessions)\n")
-    std.text.push(mut s, "  SWEETEST_TIME_BUDGET_SEC  Time budget; adds the budget prompt and 50/75/90% reminders\n")
-    std.text.push(mut s, "  SWEETEST_STREAM           auto (default: stderr is a TTY) | 1 | 0 - stream content deltas to stderr\n  SWEETEST_MAX_TOKENS       Max completion tokens per request (default 65536)\n  SWEETEST_REASONING_EFFORT reasoning_effort for the request (none | low | high | max; default unset, sends whatever you pass)\n")
-    std.text.push(mut s, "  SWEETEST_COMPACT_AT_TOKENS / SWEETEST_COMPACT_TOOL_CHARS   Context compaction thresholds (200000 / 8000)\n")
-    std.text.push(mut s, "  SWEETEST_PROGRESS_REMINDER  1 (default) | 0 - disable the ephemeral progress reminder message\n")
-    std.text.push(mut s, "  SWEETEST_RETRY_BASE_MS    Retry backoff base in ms (1000; up to 5 attempts on transport/429/5xx/empty stream)\n")
-    std.text.push(mut s, "  SWEETEST_OUTPUT_DIR       Where truncated bash output is saved (default /tmp/sweetest-output)\n")
-    std.text.push(mut s, "  SWEETEST_BLOOD_SEARCH     Path to the blood-search binary for web_fetch (default: ~/.local/bin/blood-search or PATH)\n")
-    std.text.push(mut s, "  SWEETEST_SKILLS_DIR       Colon-separated skill dirs (default: <cwd>/.agents/skills)\n")
+    std.text.push(mut s, "  KIWI_BASE_URL / KIWI_API_KEY / KIWI_MODEL   OpenAI-compatible endpoint (default http://127.0.0.1:3425/v1, magpie, openkodo/deepseek-v4.1-flash-1214)\n")
+    std.text.push(mut s, "  KIWI_LOG_DIR          Trace directory (KIWI_LOG=0 disables tracing)\n")
+    std.text.push(mut s, "  KIWI_SESSION_DIR      Session directory (default ~/.local/share/kiwi/sessions)\n")
+    std.text.push(mut s, "  KIWI_TIME_BUDGET_SEC  Time budget; adds the budget prompt and 50/75/90% reminders\n")
+    std.text.push(mut s, "  KIWI_STREAM           auto (default: stderr is a TTY) | 1 | 0 - stream content deltas to stderr\n  KIWI_MAX_TOKENS       Max completion tokens per request (default 65536)\n  KIWI_REASONING_EFFORT reasoning_effort for the request (none | low | high | max; default unset, sends whatever you pass)\n")
+    std.text.push(mut s, "  KIWI_COMPACT_AT_TOKENS / KIWI_COMPACT_TOOL_CHARS   Context compaction thresholds (200000 / 8000)\n")
+    std.text.push(mut s, "  KIWI_PROGRESS_REMINDER  1 (default) | 0 - disable the ephemeral progress reminder message\n")
+    std.text.push(mut s, "  KIWI_RETRY_BASE_MS    Retry backoff base in ms (1000; up to 5 attempts on transport/429/5xx/empty stream)\n")
+    std.text.push(mut s, "  KIWI_OUTPUT_DIR       Where truncated bash output is saved (default /tmp/kiwi-output)\n")
+    std.text.push(mut s, "  KIWI_BLOOD_SEARCH     Path to the blood-search binary for web_fetch (default: ~/.local/bin/blood-search or PATH)\n")
+    std.text.push(mut s, "  KIWI_SKILLS_DIR       Colon-separated skill dirs (default: <cwd>/.agents/skills)\n")
     s
 }
 
@@ -234,10 +234,10 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
             return
         }
         let cfg = LlmConfig {
-            base_url: env_or("SWEETEST_BASE_URL", "http://127.0.0.1:3425/v1"),
-            api_key: env_or("SWEETEST_API_KEY", "magpie"),
-            model: env_or("SWEETEST_MODEL", "openkodo/deepseek-v4.1-flash-1214"),
-            max_tokens: std.num.parse_u64(env_or("SWEETEST_MAX_TOKENS", "65536")) ?? 65536u64,
+            base_url: env_or("KIWI_BASE_URL", "http://127.0.0.1:3425/v1"),
+            api_key: env_or("KIWI_API_KEY", "magpie"),
+            model: env_or("KIWI_MODEL", "openkodo/deepseek-v4.1-flash-1214"),
+            max_tokens: std.num.parse_u64(env_or("KIWI_MAX_TOKENS", "65536")) ?? 65536u64,
         }
         provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited } {
             provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
@@ -289,17 +289,17 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
             return
         }
         let cfg = LlmConfig {
-            base_url: env_or("SWEETEST_BASE_URL", "http://127.0.0.1:3425/v1"),
-            api_key: env_or("SWEETEST_API_KEY", "magpie"),
-            model: env_or("SWEETEST_MODEL", "openkodo/deepseek-v4.1-flash-1214"),
-            max_tokens: std.num.parse_u64(env_or("SWEETEST_MAX_TOKENS", "65536")) ?? 65536u64,
+            base_url: env_or("KIWI_BASE_URL", "http://127.0.0.1:3425/v1"),
+            api_key: env_or("KIWI_API_KEY", "magpie"),
+            model: env_or("KIWI_MODEL", "openkodo/deepseek-v4.1-flash-1214"),
+            max_tokens: std.num.parse_u64(env_or("KIWI_MAX_TOKENS", "65536")) ?? 65536u64,
         }
         provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited } {
             provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
                 provide { LlmPumpLive } {
                     provide { Qjs } {
                         let _ = repl_main(cfg, sid.clone(), spath.clone(), max_turns)?
-                        std.sys.Stdio.eprintln("session: ${sid}  (resume: sweetest repl --resume ${sid})")
+                        std.sys.Stdio.eprintln("session: ${sid}  (resume: kiwi repl --resume ${sid})")
                     }
                 }
             }
@@ -350,10 +350,10 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
             return
         }
         let cfg = LlmConfig {
-            base_url: env_or("SWEETEST_BASE_URL", "http://127.0.0.1:3425/v1"),
-            api_key: env_or("SWEETEST_API_KEY", "magpie"),
-            model: env_or("SWEETEST_MODEL", "openkodo/deepseek-v4.1-flash-1214"),
-            max_tokens: std.num.parse_u64(env_or("SWEETEST_MAX_TOKENS", "65536")) ?? 65536u64,
+            base_url: env_or("KIWI_BASE_URL", "http://127.0.0.1:3425/v1"),
+            api_key: env_or("KIWI_API_KEY", "magpie"),
+            model: env_or("KIWI_MODEL", "openkodo/deepseek-v4.1-flash-1214"),
+            max_tokens: std.num.parse_u64(env_or("KIWI_MAX_TOKENS", "65536")) ?? 65536u64,
         }
         provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited } {
             provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
@@ -362,7 +362,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
                         let out = run_agent_ex(cfg, prompt, max_turns, 0u64, spath.clone())?
                         std.sys.Stdio.write_out("${out}\n")?
                         if spath.len() > 0u64 {
-                            std.sys.Stdio.eprintln("session: ${sid}  (resume: sweetest agent --resume ${sid} \"<prompt>\")")
+                            std.sys.Stdio.eprintln("session: ${sid}  (resume: kiwi agent --resume ${sid} \"<prompt>\")")
                         }
                     }
                 }
@@ -376,7 +376,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
             std.sys.Stdio.write_out(r)?
         }
     } else {
-        std.sys.Stdio.eprintln("unknown command: ${cmd} (try: sweetest --help)")
+        std.sys.Stdio.eprintln("unknown command: ${cmd} (try: kiwi --help)")
     }
 }
 
@@ -401,7 +401,7 @@ test "codemode calls tools.bash" {
 
 test "codemode bridge calls tools.write/read/edit/search" {
     provide { std.sys.Host, Qjs } {
-        let t = std.test.TempDir.with_prefix("sweetest")?
+        let t = std.test.TempDir.with_prefix("kiwi")?
         defer std.test.TempDir.close_quiet(move t)
         let f = std.test.TempDir.join(t, "b.txt")?
         let p = json_escape(f)

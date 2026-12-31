@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 /// Interactive REPL: read a line from stdin, run one agent turn with a persistent
 /// session, stream the reply to stdout, repeat until /exit or EOF.

@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 test "compact_tool_messages shrinks old tool results and keeps pairing" {
     let msgs: Vec<str> = []

@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 /// Writes one line to stdout (the protocol stream). Never use stdout for anything else in serve mode.
 fn serve_write(line: str) needs { std.sys.Stdio } {
@@ -64,8 +64,8 @@ fn session_title(lines: Vec<str>) -> str {
 
 /// Lists models the gateway exposes (id + context window) as a JSON array.
 fn models_array() -> str needs { http.Client, std.sys.Env } {
-    let base = env_or("SWEETEST_BASE_URL", "http://127.0.0.1:3425/v1")
-    let key = env_or("SWEETEST_API_KEY", "magpie")
+    let base = env_or("KIWI_BASE_URL", "http://127.0.0.1:3425/v1")
+    let key = env_or("KIWI_API_KEY", "magpie")
     let body = try {
         let opts = http.RequestOptions { bearer: .Some(key), timeout: .Some(http.ClientTimeout { connect_ms: 2000u64, headers_ms: 4000u64, total_ms: 6000u64, idle_ms: 4000u64 }), max_response_bytes: .Some(4u64 * 1024u64 * 1024u64) }
         let resp = http.Client.get("${base}/models", opts)?
@@ -93,7 +93,7 @@ fn models_array() -> str needs { http.Client, std.sys.Env } {
         } catch { _ => () }
     }
     if n == 0u64 {
-        let cur = env_or("SWEETEST_MODEL", "openkodo/deepseek-v4.1-flash-1214")
+        let cur = env_or("KIWI_MODEL", "openkodo/deepseek-v4.1-flash-1214")
         return "[{\"id\":${json_escape(cur)},\"context\":0}]"
     }
     "[${out}]"
@@ -163,7 +163,7 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
         return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"cwd\":${json_escape(cwd)},\"repo\":${json_escape(repo)}}}"
     }
     if method == "models" {
-        let cur = env_or("SWEETEST_MODEL", "openkodo/deepseek-v4.1-flash-1214")
+        let cur = env_or("KIWI_MODEL", "openkodo/deepseek-v4.1-flash-1214")
         return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"current\":${json_escape(cur)},\"models\":${models_array()}}}"
     }
     if method == "session.new" {
@@ -189,9 +189,9 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
         serve_ensure_dir(dir.clone())
         let path = session_path(dir.clone(), sid.clone())
         let cfg = LlmConfig {
-            base_url: env_or("SWEETEST_BASE_URL", "http://127.0.0.1:3425/v1"),
-            api_key: env_or("SWEETEST_API_KEY", "magpie"),
-            model: if req_model.len() > 0u64 { req_model.clone() } else { env_or("SWEETEST_MODEL", "openkodo/deepseek-v4.1-flash-1214") },
+            base_url: env_or("KIWI_BASE_URL", "http://127.0.0.1:3425/v1"),
+            api_key: env_or("KIWI_API_KEY", "magpie"),
+            model: if req_model.len() > 0u64 { req_model.clone() } else { env_or("KIWI_MODEL", "openkodo/deepseek-v4.1-flash-1214") },
             max_tokens: 8192u64,
         }
         let out = try { run_agent_ex_sink(cfg, prompt, max_turns, 0u64, path.clone(), |kind: str, data: str| -> bool { serve_emit(kind, data); true })? } catch { _ => "error: agent failed" }

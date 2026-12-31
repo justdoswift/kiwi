@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 priv fn arg_str(args: str, key: str) -> Option<str> {
     let bytes = std.bytes.of_str(args)
@@ -100,8 +100,8 @@ pub fn truncate_middle(text: str, limit: u64, full_path: str) -> str {
 }
 
 priv fn output_dir() -> str needs { std.sys.Env } {
-    if std.sys.Env.var("SWEETEST_OUTPUT_DIR") is .Some(v) { if v.len() > 0u64 { return v } }
-    "/tmp/sweetest-output"
+    if std.sys.Env.var("KIWI_OUTPUT_DIR") is .Some(v) { if v.len() > 0u64 { return v } }
+    "/tmp/kiwi-output"
 }
 
 priv fn save_full_output(text: str, dir: str, prefix: str) -> str needs { std.sys.Fs } {
@@ -754,7 +754,7 @@ pub fn tool_checklist(args: str) -> str {
 }
 
 priv fn blood_search_bin() -> str needs { std.sys.Env, std.sys.Fs } {
-    if std.sys.Env.var("SWEETEST_BLOOD_SEARCH") is .Some(v) { if v.len() > 0u64 { return v.clone() } }
+    if std.sys.Env.var("KIWI_BLOOD_SEARCH") is .Some(v) { if v.len() > 0u64 { return v.clone() } }
     if std.sys.Env.var("HOME") is .Some(h) {
         let p = "${h}/.local/bin/blood-search"
         if (try { std.sys.Fs.stat(p.clone())?.len > 0u64 } catch { _ => false }) { return p }
@@ -786,7 +786,7 @@ pub fn tool_web_fetch(args: str) -> str needs { std.sys.Process, std.sys.Env, st
     }
     if code != 0u64 {
         let msg = if std.text.trim(o.stderr.clone()).len() > 0u64 { o.stderr.clone() } else { o.stdout.clone() }
-        if code == 127u64 { return err_json("web_fetch: blood-search not found (install from https://github.com/lkukec22/blood-search or set SWEETEST_BLOOD_SEARCH): ${clip_middle(msg, 300u64)}") }
+        if code == 127u64 { return err_json("web_fetch: blood-search not found (install from https://github.com/lkukec22/blood-search or set KIWI_BLOOD_SEARCH): ${clip_middle(msg, 300u64)}") }
         return err_json("web_fetch failed (exit ${std.text.show(code)}): ${clip_middle(msg, 500u64)}")
     }
     let text = o.stdout.clone()

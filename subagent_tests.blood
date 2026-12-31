@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 test "subagent tool only appears at depth 0" {
     let t0 = tools_json_for(0u64)

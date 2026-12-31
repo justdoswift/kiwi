@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 pub fn problem_solving_guidance() -> str {
     r##"## General problem-solving protocol

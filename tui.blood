@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 // --- TUI state -------------------------------------------------------------
 
@@ -458,9 +458,9 @@ priv fn tui_loading_line(st: Tui, now_ns: u64) -> str {
     out
 }
 
-/// Looks up the model's context window from the gateway's /v1/models (fallback: SWEETEST_CONTEXT_WINDOW).
+/// Looks up the model's context window from the gateway's /v1/models (fallback: KIWI_CONTEXT_WINDOW).
 priv fn tui_fetch_ctx_total(cfg: LlmConfig) -> u64 needs { http.Client, std.sys.Env } {
-    let env_cw = std.num.parse_u64(env_or("SWEETEST_CONTEXT_WINDOW", "")) ?? 0u64
+    let env_cw = std.num.parse_u64(env_or("KIWI_CONTEXT_WINDOW", "")) ?? 0u64
     if env_cw > 0u64 { return env_cw }
     let opts = http.RequestOptions { bearer: .Some(cfg.api_key.clone()), timeout: .Some(http.ClientTimeout { connect_ms: 2000u64, headers_ms: 4000u64, total_ms: 6000u64, idle_ms: 4000u64 }), max_response_bytes: .Some(4u64 * 1024u64 * 1024u64) }
     let body = try {
@@ -915,7 +915,7 @@ priv fn tui_add_attachment(mut st: Tui, raw: str, want: u64) needs { std.sys.Fs,
 priv fn tui_paste_clipboard(mut st: Tui) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let dir = if std.sys.Env.var("TMPDIR") is .Some(v) { v.clone() } else { "/tmp" }
     let sep = if dir.ends_with("/") { "" } else { "/" }
-    let path = "${dir}${sep}sweetest-clip-${std.text.show(std.sys.Process.pid())}-${std.text.show(std.perf.now_ns())}.png"
+    let path = "${dir}${sep}kiwi-clip-${std.text.show(std.sys.Process.pid())}-${std.text.show(std.perf.now_ns())}.png"
     let script = "import AppKit; let p = NSPasteboard.general; let out = \"${path}\"; if let d = p.data(forType: .png) { try? d.write(to: URL(fileURLWithPath: out)) } else if let im = p.readObjects(forClasses: [NSImage.self], options: nil)?.first as? NSImage, let ti = im.tiffRepresentation, let r = NSBitmapImageRep(data: ti), let png = r.representation(using: .png, properties: [:]) { try? png.write(to: URL(fileURLWithPath: out)) }"
     let c = std.sys.command("/usr/bin/swift")
     std.sys.arg(mut c, "-e")
@@ -1562,7 +1562,7 @@ pub fn tui_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 need
     }
     let _ = terminal.Host.close(move h)
     if st.sid.len() > 0u64 && st.spath.len() > 0u64 && session_load(st.spath.clone()).len() > 0u64 {
-        let hint = "\n恢复会话：sweetest tui --continue ${st.sid}\n"
+        let hint = "\n恢复会话：kiwi tui --continue ${st.sid}\n"
         let _ = try { std.sys.Stdio.write_out(hint.clone())?; true } catch { _ => false }
     }
     0u8

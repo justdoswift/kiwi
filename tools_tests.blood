@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 test "bash tool runs command and reports exit code" {
     provide { std.sys.Host } {
@@ -25,7 +25,7 @@ test "checklist tool validates and renders todos" {
 
 test "read write edit search tools work on a temp dir" {
     provide { std.sys.Host } {
-        let t = std.test.TempDir.with_prefix("sweetest")?
+        let t = std.test.TempDir.with_prefix("kiwi")?
         defer std.test.TempDir.close_quiet(move t)
         let f = std.test.TempDir.join(t, "a.txt")?
         let p = json_escape(f)

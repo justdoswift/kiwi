@@ -1,4 +1,4 @@
-namespace sweetest
+namespace kiwi
 
 /// Resolved skill metadata from a SKILL.md frontmatter block.
 pub struct SkillInfo {
@@ -23,10 +23,10 @@ priv fn split_colon(s: str) -> Vec<str> {
     out
 }
 
-/// Directories scanned for skills: $SWEETEST_SKILLS_DIR (colon separated) or <cwd>/.agents/skills.
+/// Directories scanned for skills: $KIWI_SKILLS_DIR (colon separated) or <cwd>/.agents/skills.
 pub fn skills_dirs(cwd: str) -> Vec<str> needs { std.sys.Env } {
     let out: Vec<str> = []
-    if std.sys.Env.var("SWEETEST_SKILLS_DIR") is .Some(v) {
+    if std.sys.Env.var("KIWI_SKILLS_DIR") is .Some(v) {
         for d in split_colon(v.clone()) {
             if d.len() > 0u64 { out.push(d.clone()) }
         }

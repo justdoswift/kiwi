@@ -8,17 +8,17 @@ each trial into the time it would take at a fixed reference speed:
     norm_s = turns * TTFT_REF + completion_tokens / TPS_REF + tool_s
 
 * TTFT_REF  : reference seconds to first token per request (default 6.4s =
-              median ttft of the sweetest-top10 run, 202 requests)
+              median ttft of the kiwi-top10 run, 202 requests)
 * TPS_REF   : reference generation speed in tokens/s (default 177.5 =
               total completion tokens / total generation seconds of that run)
 * tool_s    : real tool execution time (model-independent)
 
-Works for both sweetest jobs (jobs-sweetest/<job>/<trial>/result.json +
-sweetest-*-agent.jsonl trace) and Sweet baseline jobs (jobs-rs/<job>/<trial>/
+Works for both kiwi jobs (jobs-kiwi/<job>/<trial>/result.json +
+kiwi-*-agent.jsonl trace) and Sweet baseline jobs (jobs-rs/<job>/<trial>/
 result.json + agent/sweet/logs/summary.jsonl).
 
 Usage:
-  python3 eval/normalize_speed.py jobs-sweetest/sweetest-top10
+  python3 eval/normalize_speed.py jobs-kiwi/kiwi-top10
   python3 eval/normalize_speed.py ~/Documents/coolweb/Sweet/jobs-rs/fht-sweet-blood-top10-20261228
 """
 import glob
@@ -41,9 +41,9 @@ def load_trial(d):
         return None
     reward = ((t.get('verifier_result') or {}).get('rewards') or {}).get('reward')
     out = dict(name=os.path.basename(d.rstrip('/')).split('__')[0], reward=reward,
-               turns=0, elapsed_s=0.0, ttft_s=0.0, gen_s=0.0, ct=0, tool_s=0.0, source='sweetest')
+               turns=0, elapsed_s=0.0, ttft_s=0.0, gen_s=0.0, ct=0, tool_s=0.0, source='kiwi')
 
-    tf = glob.glob(os.path.join(d, 'agent/sweetest/logs/sweetest-*-agent.jsonl'))
+    tf = glob.glob(os.path.join(d, 'agent/kiwi/logs/kiwi-*-agent.jsonl'))
     if tf:
         ttfts = []
         for line in open(tf[0]):
