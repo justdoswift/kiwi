@@ -419,3 +419,35 @@ Findings:
 - finish-check guidance: target failures unchanged (bun 2/36 failed, cargo 8/27 failed in every arm); chess flip is a vision-reading flake (model wrote only e2e4 instead of e2e4+g2g4). norm -11% on one run is within noise. Reverted.
 
 Decision: keep only `max_tokens 65536` on top of `reasoning_effort=high` default; revert batch/sleep/finish prompt changes.
+
+## 0.0.5 Noodle-style review stage A/B (2026-12-31)
+
+Same 10 tasks, model `magpie/openkodo/deepseek-v4.1-flash-1214`, `timeout_sec=1200`, `-k 1 -n 4`, binary `8dc3b3a` + review feature `3ed7648`; jobs `sweetest-top10-v005-{base,review}` (review arm: `--ak review=true` -> `SWEETEST_REVIEW=1`). Base confirmed no `review_start` in traces; review arm confirmed reviewer subagent traces.
+
+| arm | pass | turns | ct | tool_s | norm_s | raw_s |
+|---|---|---|---|---|---|---|
+| base (review off) | 6/10 | 213 | 374060 | 646 | 4116 | 4260 |
+| review (SWEETEST_REVIEW=1) | 6/10 | 174 | 510508 | 1057 | 5047 | 6365 |
+
+Per-task reward/turns:
+| task | base | review |
+|---|---|---|
+| adaptive-rejection-sampler | 0.0/56 | 1.0/13 (AgentTimeoutError at 900s during review) |
+| batched-eval-parity | 0.0/31 (1200s timeout) | 0.0/19 (1200s timeout) |
+| bun-sourcemap-leak | 0.0/20 | 0.0/27 (review FAIL x2) |
+| caffe-cifar-10 | 1.0/33 | 0.0/36 (1200s timeout) |
+| cancel-async-tasks | 1.0/8 | 1.0/13 (review PASS) |
+| cargo-flight-dispatch | 0.0/27 | 0.0/16 (review PASS, answer still wrong) |
+| chess-best-move | 1.0/18 | 1.0/11 (review PASS) |
+| circuit-fibsqrt | 1.0/8 | 1.0/31 (review FAIL, then fixed, RuntimeError 1200s timeout) |
+| code-from-image | 1.0/9 | 1.0/5 (review PASS) |
+| constraints-scheduling | 1.0/3 | 1.0/3 (review PASS) |
+
+Reviewer cost is NOT in norm_s (normalize_speed reads only the main `*-agent.jsonl` trace): review arm additionally spent 98 subagent requests / 1334s request time across 8 trials that reached review; `review_end` durations sum 1477s. Review verdicts: PASS 5 (cancel, cargo, chess, code-from-image, constraints; cargo PASS was wrong), FAIL 3 (bun x2, circuit; bun never fixed).
+
+Findings:
+- No quality gain: both arms 6/10 (swap adaptive <-> caffe; caffe loss is a 1200s timeout in a slower gateway window). The review PASS on cargo (wrong deliverable) and two FAILs on bun (not fixed) show the fresh-context reviewer at 16 max turns is not a reliable correctness gate.
+- Speed clearly worse: norm 4116 -> 5047 (+23%) even excluding reviewer, plus ~1334s reviewer request time; adaptive hit its 900s task timeout during review and circuit/caffe hit 1200s command timeouts.
+- Model speed in the review window was also slower (ttft median 11.7s x1.83 vs 8.5s x1.32), so the wall-clock gap is partly gateway variance, but the normalized metric already adjusts for that.
+
+Decision: revert the review stage (keep `SWEETEST_REVIEW` code out); 0.0.5 remains `reasoning_effort` pass-through + `max_tokens` 65536.

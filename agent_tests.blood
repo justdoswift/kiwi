@@ -9,14 +9,11 @@ priv fn agent_sse_line(data: str) -> str {
 
 priv fn agent_find_trace(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let entries = std.sys.Fs.list(dir)?
-    let fallback = ""
     for e in entries {
         if e.name.ends_with(".jsonl") && e.name != "summary.jsonl" {
-            if e.name.contains("-agent.jsonl") { return std.sys.Fs.read_text("${dir}/${e.name}")? }
-            if fallback.len() == 0u64 { fallback = "${dir}/${e.name}" }
+            return std.sys.Fs.read_text("${dir}/${e.name}")?
         }
     }
-    if fallback.len() > 0u64 { return std.sys.Fs.read_text(fallback.clone())? }
     ""
 }
 
@@ -107,73 +104,5 @@ test "agent retries 5xx responses then reports an error" {
         assert text.contains("http 500")
         let summary = std.sys.Fs.read_text("${dir}/summary.jsonl")?
         assert summary.contains("HTTP 500")
-    }
-}
-
-test "review verdict parser" {
-    assert review_verdict_pass("VERDICT: PASS\nlooks good")
-    assert review_verdict_pass("verdict: pass")
-    assert !review_verdict_pass("VERDICT: FAIL\nmissing output")
-    assert !review_verdict_pass("verdict: fail then verdict: pass")
-    assert !review_verdict_pass("done")
-    assert review_prompt("do X", "I did X").contains("VERDICT: FAIL")
-    assert review_feedback("missing file").contains("missing file")
-}
-
-test "review gate runs a fresh-context reviewer and passes a verified answer" {
-    provide { std.sys.Host, Qjs } {
-        let t = std.test.TempDir.with_prefix("sweetest")?
-        defer std.test.TempDir.close_quiet(move t)
-        let dir = std.test.TempDir.path(t)
-        provide { std.sys.Env.Test } {
-            std.sys.Env.TestControl.set("SWEETEST_LOG_DIR", dir.clone())
-            std.sys.Env.TestControl.set("SWEETEST_REVIEW", "1")
-            std.sys.Env.TestControl.set("SWEETEST_REVIEW_ROUNDS", "2")
-            provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
-                let body = ""
-                std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"VERDICT: PASS\nverified"}}]}"#))
-                std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":3}}"#))
-                std.text.push(mut body, "data: [DONE]\n\n")
-                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body)
-                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
-                let out = run_agent(cfg, "hello", 3u64)?
-                assert out.contains("VERDICT: PASS")
-            }
-        }
-        let text = agent_find_trace(dir.clone())?
-        assert text.contains("\"type\":\"review_start\"")
-        assert text.contains("\"type\":\"review_end\"")
-        assert text.contains("\"passed\":true")
-        let summary = std.sys.Fs.read_text("${dir}/summary.jsonl")?
-        assert summary.contains("\"reviews\":1")
-    }
-}
-
-test "review gate sends failed review problems back to the main loop" {
-    provide { std.sys.Host, Qjs } {
-        let t = std.test.TempDir.with_prefix("sweetest")?
-        defer std.test.TempDir.close_quiet(move t)
-        let dir = std.test.TempDir.path(t)
-        provide { std.sys.Env.Test } {
-            std.sys.Env.TestControl.set("SWEETEST_LOG_DIR", dir.clone())
-            std.sys.Env.TestControl.set("SWEETEST_REVIEW", "1")
-            std.sys.Env.TestControl.set("SWEETEST_REVIEW_ROUNDS", "1")
-            provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
-                let body = ""
-                std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"answer not verified"}}]}"#))
-                std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":3}}"#))
-                std.text.push(mut body, "data: [DONE]\n\n")
-                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body)
-                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
-                let out = run_agent(cfg, "hello", 4u64)?
-                assert out == "answer not verified"
-            }
-        }
-        let text = agent_find_trace(dir.clone())?
-        assert text.contains("\"type\":\"review_end\"")
-        assert text.contains("\"passed\":false")
-        let summary = std.sys.Fs.read_text("${dir}/summary.jsonl")?
-        assert summary.contains("\"reviews\":1")
-        assert summary.contains("\"turns\":2")
     }
 }
