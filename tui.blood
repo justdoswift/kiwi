@@ -79,6 +79,8 @@ priv struct Tui {
     slash_index: u64 = 0u64
     slash_dismissed: bool = false
     spath: str = ""
+    session_name: str = ""
+    autocompact_pct: u64 = 0u64
     resume_ids: Vec<str> = []
     ctrl_c_pending: bool = false
     last_ctrl_c_ns: u64 = 0u64
@@ -941,6 +943,11 @@ priv fn tui_commands() -> Vec<TuiCmd> {
     v.push(TuiCmd { name: "file", hint: "<路径>", desc: "附加文件" })
     v.push(TuiCmd { name: "new", hint: "", desc: "开始新会话" })
     v.push(TuiCmd { name: "resume", hint: "[ID]", desc: "恢复历史会话" })
+    v.push(TuiCmd { name: "compact", hint: "[说明]", desc: "压缩对话上下文为摘要" })
+    v.push(TuiCmd { name: "autocompact", hint: "[1-99|off]", desc: "上下文达到阈值时自动压缩" })
+    v.push(TuiCmd { name: "tree", hint: "[序号]", desc: "查看会话树或切回历史消息" })
+    v.push(TuiCmd { name: "fork", hint: "[序号]", desc: "从历史用户消息创建新分支" })
+    v.push(TuiCmd { name: "name", hint: "<名称>", desc: "设置会话名称" })
     v.push(TuiCmd { name: "clear", hint: "", desc: "清空当前对话" })
     v.push(TuiCmd { name: "stats", hint: "", desc: "显示会话统计" })
     v.push(TuiCmd { name: "quit", hint: "", desc: "退出" })
@@ -1031,7 +1038,182 @@ priv fn tui_load_history(mut st: Tui, path: str) needs { std.sys.Fs } {
     }
 }
 
-priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, http.Client } {
+/// Text of a stored message: plain string content, or the text blocks of an array content.
+priv fn tui_line_text(line: str) -> str {
+    let s = tui_json_line_str(line.clone(), "content")
+    if s.len() > 0u64 { return s.clone() }
+    let out = ""
+    let bytes = std.bytes.of_str(line.clone())
+    let c = std.json.Cursor.new(bytes)
+    let _ = try {
+        if c.opt_field("content")? is .Some(arr) {
+            let it = arr
+            while it.next_elem()? is .Some(el) {
+                if el.opt_str("text")? is .Some(v) {
+                    if out.len() > 0u64 { std.text.push(mut out, "\n") }
+                    std.text.push(mut out, v)
+                }
+            }
+        }
+        true
+    } catch { std.json.Bad { .. } => false }
+    out
+}
+
+/// Indices into msgs of user messages that carry text (the session's user turns).
+priv fn tui_user_turn_indices(msgs: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i = 0u64
+    while i < msgs.len() {
+        let role = tui_json_line_str(msgs[i].clone(), "role")
+        if role == "user" {
+            let t = tui_line_text(msgs[i].clone())
+            if std.text.trim(t.clone()).len() > 0u64 { out.push(i) }
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn tui_autocompact_path() -> str needs { std.sys.Env } {
+    let d = session_dir()
+    if d.len() == 0u64 { return "" }
+    "${d}.autocompact"
+}
+
+priv fn tui_autocompact_load() -> u64 needs { std.sys.Fs, std.sys.Env } {
+    let p = tui_autocompact_path()
+    if p.len() == 0u64 { return 0u64 }
+    let t = try { std.sys.Fs.read_text(p)? } catch { _ => return 0u64 }
+    let n = std.num.parse_u64(std.text.trim(t)) ?? 0u64
+    if n > 99u64 { return 0u64 }
+    n
+}
+
+priv fn tui_autocompact_save(pct: u64) needs { std.sys.Fs, std.sys.Env } {
+    let p = tui_autocompact_path()
+    if p.len() == 0u64 { return }
+    let _ = try { std.sys.Fs.write(p, std.bytes.of_str(std.text.show(pct)))?; true } catch { _ => false }
+}
+
+/// Summarizes the current session with the model and replaces the stored messages
+/// with the system prompt plus one summary message. Returns false when nothing
+/// was compacted (the session file is left untouched).
+priv fn tui_do_compact(mut st: Tui, cfg: LlmConfig, instructions: str) -> bool needs { std.sys.Fs, std.sys.Env, http.Client, LlmPump } {
+    if st.spath.len() == 0u64 { return false }
+    let msgs = session_load(st.spath.clone())
+    if msgs.len() == 0u64 { return false }
+    let transcript = ""
+    let kept = 0u64
+    let i = 0u64
+    while i < msgs.len() {
+        let role = tui_json_line_str(msgs[i].clone(), "role")
+        if role != "system" {
+            let txt = tui_line_text(msgs[i].clone())
+            if txt.len() > 0u64 {
+                std.text.push(mut transcript, "${role}: ")
+                std.text.push(mut transcript, clip_middle(txt.clone(), 8000u64))
+                std.text.push(mut transcript, "\n\n")
+                kept += 1u64
+            }
+        }
+        i += 1u64
+    }
+    if kept == 0u64 { return false }
+    let sys_prompt = "You are a helpful assistant that compacts a coding-agent conversation into a dense handoff summary. Preserve: the user's goals and constraints, decisions made, files and paths touched (exact paths), code changes and why, commands run and their results, errors and how they were resolved, important findings/values, and remaining or open tasks. Be concise but complete; use bullet points; do not invent facts. Reply with the summary only."
+    let user_prompt = "Summarize the following conversation so the assistant can continue the work from only this summary."
+    if instructions.len() > 0u64 {
+        std.text.push(mut user_prompt, "\nAdditional instructions from the user: ${instructions}")
+    }
+    std.text.push(mut user_prompt, "\n\n")
+    std.text.push(mut user_prompt, clip_middle(transcript.clone(), 200000u64))
+    let m = json_escape(cfg.model.clone())
+    let mt = std.text.show(cfg.max_tokens)
+    let sp = json_escape(sys_prompt.clone())
+    let up = json_escape(user_prompt.clone())
+    let body = "{\"model\":${m},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":${mt},\"messages\":[{\"role\":\"system\",\"content\":${sp}},{\"role\":\"user\",\"content\":${up}}]}"
+    let summary = ""
+    let reply = try {
+        chat_stream_ev(cfg.clone(), body.clone(), |k: str, d: str| -> bool {
+            if k == "text" { std.text.push(mut summary, d.clone()) }
+            true
+        })?
+    } catch { _ => return false }
+    if reply.status != 200u16 { return false }
+    let sum_text = std.text.trim(summary.clone())
+    if sum_text.len() == 0u64 { return false }
+    let new_msgs: Vec<str> = []
+    if msgs.len() > 0u64 && tui_json_line_str(msgs[0].clone(), "role") == "system" {
+        new_msgs.push(msgs[0].clone())
+    }
+    let summary_msg = "以下是此前对话的压缩摘要（更早的对话已压缩，请基于此继续）：\n\n${sum_text}"
+    new_msgs.push("{\"role\":\"user\",\"content\":${json_escape(summary_msg.clone())}}")
+    if !session_save(st.spath.clone(), new_msgs) { return false }
+    std.Vec.clear(mut st.items)
+    st.lines_dirty = true
+    st.cur_asst = TUI_NONE
+    st.cur_tool = TUI_NONE
+    st.ctx_used = 0u64
+    st.ctx_known = false
+    st.dirty = true
+    tui_note(mut st, "上下文已压缩 · 原 ${std.text.show(msgs.len())} 条消息 → 摘要 ${std.text.show(sum_text.len())} 字符")
+    tui_note(mut st, "摘要：${tui_clip_chars(sum_text.clone(), 200u64)}")
+    true
+}
+
+/// Switches the current session to just before user turn n (1-based), putting the
+/// chosen message back into the input box. fork=true starts a new session (original
+/// stays as-is); fork=false keeps the session id and saves the old branch under a
+/// new id so it stays in the session list.
+priv fn tui_goto_turn(mut st: Tui, n: u64, fork: bool) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let msgs = session_load(st.spath.clone())
+    let turns = tui_user_turn_indices(msgs.clone())
+    if n < 1u64 || n > turns.len() {
+        tui_note(mut st, "序号超出范围（1-${std.text.show(turns.len())}）")
+        return true
+    }
+    let target = turns[n - 1u64]
+    let chosen = tui_line_text(msgs[target].clone())
+    let prefix: Vec<str> = []
+    let i = 0u64
+    while i < target {
+        prefix.push(msgs[i].clone())
+        i += 1u64
+    }
+    let dir = session_dir()
+    if dir.len() > 0u64 { let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false } }
+    let branch_id = ""
+    if fork {
+        let nid = session_new_id()
+        let np = session_path(dir.clone(), nid.clone())
+        let _ = session_save(np.clone(), prefix)
+        st.sid = nid.clone()
+        st.spath = np.clone()
+        st.session_name = ""
+    } else {
+        branch_id = session_new_id()
+        let bpath = session_path(dir.clone(), branch_id.clone())
+        let _ = session_save(bpath, msgs.clone())
+        let _ = session_save(st.spath.clone(), prefix)
+    }
+    std.Vec.clear(mut st.items)
+    st.lines_dirty = true
+    st.cur_asst = TUI_NONE
+    st.cur_tool = TUI_NONE
+    st.scroll = 0u64
+    tui_load_history(mut st, st.spath.clone())
+    st.input = chosen.clone()
+    st.cursor = st.input.len()
+    st.dirty = true
+    if fork {
+        tui_note(mut st, "已创建分支 ${st.sid}，选中的消息已放回输入框；原会话保留")
+    } else {
+        tui_note(mut st, "已切回第 ${std.text.show(n)} 条消息，原文已放回输入框；原分支已保存为 ${branch_id}")
+    }
+    true
+}
+
+priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, http.Client, LlmPump } {
     let body = text[1u64..text.len()].clone()
     let i = 0u64
     while i < body.len() {
@@ -1046,7 +1228,7 @@ priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs 
         return true
     }
     if name == "help" {
-        tui_note(mut st, "命令：/help · /model [provider/model] · /image <路径> · /file <路径> · /new · /resume [ID] · /clear · /stats · /quit（Tab 补全，Enter 执行，Esc 关闭）")
+        tui_note(mut st, "命令：/help · /model [provider/model] · /image <路径> · /file <路径> · /new · /resume [ID] · /compact [说明] · /autocompact [1-99|off] · /tree [序号] · /fork [序号] · /name <名称> · /clear · /stats · /quit（Tab 补全，Enter 执行，Esc 关闭）")
         return true
     }
     if name == "model" {
@@ -1097,6 +1279,7 @@ priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs 
             let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false }
             st.spath = session_path(dir, nsid.clone())
         } else { st.spath = "" }
+        st.session_name = ""
         tui_note(mut st, "已开始新会话：${nsid}")
         return true
     }
@@ -1139,7 +1322,9 @@ priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs 
                 if preview.len() == 0u64 { preview = "(无文本内容)" }
                 let pv = tui_clip_chars(preview.clone(), 30u64)
                 let when = tui_session_when(sid_i.clone())
-                std.text.push(mut out, "\n${std.text.show(st.resume_ids.len() + 1u64)}. ${when} · ${std.text.show(nmsg)} 条 · ${pv}")
+                let nm2 = session_name_get(dir.clone(), sid_i.clone())
+                let name_part = if nm2.len() > 0u64 { "${nm2} · " } else { "" }
+                std.text.push(mut out, "\n${std.text.show(st.resume_ids.len() + 1u64)}. ${when} · ${std.text.show(nmsg)} 条 · ${name_part}${pv}")
                 st.resume_ids.push(sid_i.clone())
             }
             if st.resume_ids.len() == 0u64 { tui_note(mut st, "没有可恢复的会话（目录：${dir}）") }
@@ -1151,7 +1336,7 @@ priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs 
         if num >= 1u64 && num <= st.resume_ids.len() {
             id = st.resume_ids[num - 1u64].clone()
         }
-        let p = session_path(dir, id.clone())
+        let p = session_path(dir.clone(), id.clone())
         let loaded = session_load(p.clone())
         let total = loaded.len()
         if total == 0u64 {
@@ -1177,12 +1362,98 @@ priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs 
         st.scroll = 0u64
         st.sid = id.clone()
         st.spath = p.clone()
+        st.session_name = session_name_get(dir.clone(), id.clone())
         tui_load_history(mut st, p.clone())
         if st.items.len() == 0u64 {
             tui_note(mut st, "已恢复会话：${id}（${std.text.show(total)} 条记录，暂无文本消息）")
         } else {
             tui_note(mut st, "已恢复会话：${id}（${std.text.show(total)} 条记录），直接输入继续对话")
         }
+        return true
+    }
+    if name == "compact" {
+        if st.busy {
+            tui_note(mut st, "请等待当前回合结束后再压缩")
+            return true
+        }
+        let msgs = session_load(st.spath.clone())
+        let non_sys = 0u64
+        for line in msgs {
+            if tui_json_line_str(line.clone(), "role") != "system" { non_sys += 1u64 }
+        }
+        if non_sys == 0u64 {
+            tui_note(mut st, "当前会话没有可压缩的内容")
+            return true
+        }
+        tui_note(mut st, "正在压缩上下文…")
+        st.dirty = true
+        let okc = tui_do_compact(mut st, cfg.clone(), args.clone())
+        if !okc { tui_note(mut st, "压缩失败：模型未返回摘要，原上下文保留") }
+        return true
+    }
+    if name == "autocompact" {
+        let arg = std.text.ascii_lower_str(args.clone())
+        if arg.len() == 0u64 {
+            if st.autocompact_pct > 0u64 {
+                tui_note(mut st, "自动压缩阈值：${std.text.show(st.autocompact_pct)}%")
+            } else {
+                tui_note(mut st, "自动压缩阈值：关闭 · 用法：/autocompact <1-99> | off")
+            }
+            return true
+        }
+        if arg == "off" || arg == "0" {
+            st.autocompact_pct = 0u64
+            tui_autocompact_save(0u64)
+            tui_note(mut st, "自动压缩：已关闭")
+            return true
+        }
+        let n = std.num.parse_u64(arg.clone()) ?? 0u64
+        if n < 1u64 || n > 99u64 {
+            tui_note(mut st, "用法：/autocompact <1-99> | off")
+            return true
+        }
+        st.autocompact_pct = n
+        tui_autocompact_save(n)
+        tui_note(mut st, "自动压缩阈值：${std.text.show(n)}%")
+        return true
+    }
+    if name == "tree" || name == "fork" {
+        let as_fork = name == "fork"
+        let msgs = session_load(st.spath.clone())
+        let turns = tui_user_turn_indices(msgs.clone())
+        if turns.len() == 0u64 {
+            tui_note(mut st, "当前会话还没有可用的用户消息")
+            return true
+        }
+        if args.len() == 0u64 {
+            let title = if as_fork { "从历史用户消息创建分支（/fork <序号>）：" } else { "会话树（/tree <序号> 切回该消息，/fork <序号> 创建分支）：" }
+            let out = title
+            let k = 0u64
+            while k < turns.len() {
+                let txt = tui_line_text(msgs[turns[k]].clone())
+                std.text.push(mut out, "\n${std.text.show(k + 1u64)}. ${tui_clip_chars(txt.clone(), 40u64)}")
+                k += 1u64
+            }
+            tui_note(mut st, out)
+            return true
+        }
+        let n = std.num.parse_u64(args.clone()) ?? 0u64
+        let _ = tui_goto_turn(mut st, n, as_fork)
+        return true
+    }
+    if name == "name" {
+        if args.len() == 0u64 {
+            if st.session_name.len() > 0u64 {
+                tui_note(mut st, "当前会话名称：${st.session_name}（用法：/name <名称>）")
+            } else {
+                tui_note(mut st, "用法：/name <名称>")
+            }
+            return true
+        }
+        let dir = session_dir()
+        let _ = session_name_set(dir, st.sid.clone(), args.clone())
+        st.session_name = args.clone()
+        tui_note(mut st, "会话已重命名为 ${args}")
         return true
     }
     if name == "clear" {
@@ -1196,7 +1467,9 @@ priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs 
     }
     if name == "stats" {
         let ctxs = if st.ctx_total > 0u64 { "${std.text.show(st.ctx_used)}/${std.text.show(st.ctx_total)}" } else { "-" }
-        tui_note(mut st, "会话 ${st.sid}\n模型 ${st.model}\n轮数 ${std.text.show(st.turns)} · 输出词元 ${std.text.show(st.tokens)} · 上下文 ${ctxs}")
+        let name_line = if st.session_name.len() > 0u64 { "\n名称 ${st.session_name}" } else { "" }
+        let ac = if st.autocompact_pct > 0u64 { "${std.text.show(st.autocompact_pct)}%" } else { "关闭" }
+        tui_note(mut st, "会话 ${st.sid}${name_line}\n模型 ${st.model}\n轮数 ${std.text.show(st.turns)} · 输出词元 ${std.text.show(st.tokens)} · 上下文 ${ctxs} · 自动压缩 ${ac}")
         return true
     }
     if name == "quit" {
@@ -1418,7 +1691,9 @@ pub fn tui_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 need
     st.spath = spath.clone()
     st.model = cfg.model.clone()
     st.ctx_total = tui_fetch_ctx_total(cfg.clone())
+    st.autocompact_pct = tui_autocompact_load()
     if st.spath.len() > 0u64 {
+        st.session_name = session_name_get(session_dir(), st.sid.clone())
         tui_load_history(mut st, st.spath.clone())
     }
     let cur_cfg = cfg.clone()
@@ -1459,6 +1734,19 @@ pub fn tui_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 need
                     st.dirty = true
                     tui_render(mut s, mut h, mut st)
                 } else {
+                    if st.autocompact_pct >= 1u64 && st.ctx_total > 0u64 && st.ctx_known {
+                        let pct_now = (st.ctx_used * 100u64 + st.ctx_total / 2u64) / st.ctx_total
+                        if pct_now >= st.autocompact_pct {
+                            let okc = tui_do_compact(mut st, cur_cfg.clone(), "")
+                            if okc {
+                                tui_note(mut st, "自动压缩：上下文 ${std.text.show(pct_now)}%，阈值 ${std.text.show(st.autocompact_pct)}%")
+                            } else {
+                                tui_note(mut st, "自动压缩失败：保留原上下文继续")
+                            }
+                            st.dirty = true
+                            tui_render(mut s, mut h, mut st)
+                        }
+                    }
                     let prompt_text = text.clone()
                     let shown_text = text.clone()
                     let image_blocks = ""

@@ -49,3 +49,20 @@ pub fn session_latest(dir: str) -> str needs { std.sys.Process } {
     }
     ""
 }
+
+/// Display name for a session (stored in <dir>/<id>.name); "" when unset.
+pub fn session_name_path(dir: str, id: str) -> str {
+    "${dir}/${id}.name"
+}
+
+pub fn session_name_get(dir: str, id: str) -> str needs { std.sys.Fs } {
+    if dir.len() == 0u64 || id.len() == 0u64 { return "" }
+    let t = try { std.sys.Fs.read_text(session_name_path(dir, id))? } catch { _ => return "" }
+    std.text.trim(t)
+}
+
+pub fn session_name_set(dir: str, id: str, name: str) -> bool needs { std.sys.Fs } {
+    if dir.len() == 0u64 || id.len() == 0u64 { return false }
+    let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false }
+    try { std.sys.Fs.write(session_name_path(dir, id), std.bytes.of_str("${std.text.trim(name.clone())}\n"))?; true } catch { _ => false }
+}

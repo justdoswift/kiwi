@@ -1,0 +1,55 @@
+namespace kiwi
+
+test "session name roundtrip" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("kiwi-ctx")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        let _ = std.sys.Fs.make_dir_all(dir.clone())?
+        assert session_name_get(dir.clone(), "s-1") == ""
+        assert session_name_set(dir.clone(), "s-1", "我的会话")
+        assert session_name_get(dir.clone(), "s-1") == "我的会话"
+        assert session_name_set(dir.clone(), "s-1", "改名后")
+        assert session_name_get(dir.clone(), "s-1") == "改名后"
+        assert session_name_get(dir.clone(), "s-2") == ""
+    }
+}
+
+test "compaction keeps system prompt and summary only" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("kiwi-ctx")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        let _ = std.sys.Fs.make_dir_all(dir.clone())?
+        let spath = "${dir}/s-1.jsonl"
+        let msgs: Vec<str> = []
+        msgs.push("{\"role\":\"system\",\"content\":\"sys\"}")
+        msgs.push("{\"role\":\"user\",\"content\":\"hi\"}")
+        msgs.push("{\"role\":\"assistant\",\"content\":\"hello\"}")
+        assert session_save(spath.clone(), msgs)
+        let loaded = session_load(spath.clone())
+        assert loaded.len() == 3u64
+        let new_msgs: Vec<str> = []
+        new_msgs.push(loaded[0].clone())
+        new_msgs.push("{\"role\":\"user\",\"content\":\"summary\"}")
+        assert session_save(spath.clone(), new_msgs)
+        let after = session_load(spath.clone())
+        assert after.len() == 2u64
+        assert tui_line_text(after[0].clone()) == "sys"
+        assert tui_line_text(after[1].clone()) == "summary"
+    }
+}
+
+test "user turn indices and array content text" {
+    let msgs: Vec<str> = []
+    msgs.push("{\"role\":\"system\",\"content\":\"sys\"}")
+    msgs.push("{\"role\":\"user\",\"content\":\"first\"}")
+    msgs.push("{\"role\":\"assistant\",\"content\":\"a1\"}")
+    msgs.push("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"second\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:x\"}}]}")
+    msgs.push("{\"role\":\"assistant\",\"content\":\"a2\"}")
+    let turns = tui_user_turn_indices(msgs.clone())
+    assert turns.len() == 2u64
+    assert turns[0] == 1u64
+    assert turns[1] == 3u64
+    assert tui_line_text(msgs[3].clone()) == "second"
+}
