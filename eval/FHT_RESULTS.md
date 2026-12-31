@@ -381,3 +381,41 @@ Three-arm summary (same 10 tasks, single run each, 0.0.4 binary with image input
 
 Pass-set differences vs default: low swaps cancel-async-tasks (0.0, 1 failed) for batched-eval-parity (1.0); default swaps batched (0.0) for cancel (1.0). Both are single-run, and batched was 2/3 in an earlier n=3 recheck, so the swap is within noise.
 Conclusion: none is clearly harmful (3/10, turns explode). low keeps 7/10 while cutting norm 19% and completion tokens 28% — promising, but single run; keep default unset until a larger sample confirms low.
+
+## 0.0.4 单改动独立 FHT（2026-12-31，default high 基线 ff35a8b）
+
+Each arm = base `ff35a8b` (reasoning_effort default high) + exactly one change; 10 tasks, same model/gateway, `timeout_sec=1200`, `-k 1 -n 4`, binary built per branch. Jobs: `sweetest-top10-v004-{base,maxtok,batch,sleep,finish}`.
+
+| arm | change | pass | turns | ct | tool_s | norm_s | raw_s |
+|---|---|---|---|---|---|---|---|
+| base | — | 8/10 | 145 | 331510 | 422 | 3218 | 2955 |
+| maxtok | max_tokens 65536 | 6/10* | 124 | 222686 | 563 | 2611 | 4384 |
+| batch | batching guidance | 7/10 | 158 | 324197 | 720 | 3558 | 3501 |
+| sleep | sleep-poll tip | 8/10 | 137 | 303926 | 661 | 3250 | 3322 |
+| finish | finish-check guidance | 7/10 | 140 | 260012 | 499 | 2860 | 2969 |
+
+* maxtok: adaptive-rejection-sampler hit harbor's 900s AgentTimeoutError because a single gateway request stalled 1008s (status 499, canceled); batched-eval-parity failed 2/5 (known flaky). Model speed in this window was gen 80.8 tok/s (x2.20 slower), so raw 4384s is inflated; norm already adjusts.
+
+Per-task reward (turns):
+| task | base | maxtok | batch | sleep | finish |
+|---|---|---|---|---|---|
+| adaptive-rejection-sampler | 1.0/14 | 0.0/timeout | 1.0/15 | 1.0/8 | 1.0/22 |
+| batched-eval-parity | 1.0/33 | 0.0/22 | 1.0/36 | 1.0/35 | 1.0/24 |
+| bun-sourcemap-leak | 0.0/15 | 0.0/19 | 0.0/14 | 0.0/13 | 0.0/12 |
+| caffe-cifar-10 | 1.0/27 | 1.0/33 | 1.0/29 | 1.0/23 | 1.0/27 |
+| cancel-async-tasks | 1.0/20 | 1.0/11 | 1.0/15 | 1.0/13 | 1.0/13 |
+| cargo-flight-dispatch | 0.0/12 | 0.0/9 | 0.0/13 | 0.0/13 | 0.0/15 |
+| chess-best-move | 1.0/7 | 1.0/8 | 0.0/14 | 1.0/14 | 0.0/7 |
+| circuit-fibsqrt | 1.0/10 | 1.0/6 | 1.0/8 | 1.0/8 | 1.0/8 |
+| code-from-image | 1.0/4 | 1.0/12 | 1.0/11 | 1.0/6 | 1.0/9 |
+| constraints-scheduling | 1.0/3 | 1.0/3 | 1.0/3 | 1.0/4 | 1.0/3 |
+
+Stable-8 subset (excluding flaky batched + chess): base 6/8, turns 105, norm 2398; maxtok 5/8 (adaptive timeout), 94, 1949; batch 6/8, 108, 2511; sleep 6/8, 88, 2279; finish 6/8, 109, 2171.
+
+Findings:
+- max_tokens 65536: base had one request truncated at exactly 32768 with finish_reason=length (adaptive turn 3, 105s spent); with 65536 the maxtok window hit max out 24555 and no truncation. Kept as a guard; no quality downside observed.
+- batching guidance: turns 145 -> 158, norm 3218 -> 3558 (worse). Reverted.
+- sleep-poll tip: 8/10 same, turns 137 vs 145 but tool 422 -> 661s, norm flat. No gain. Reverted.
+- finish-check guidance: target failures unchanged (bun 2/36 failed, cargo 8/27 failed in every arm); chess flip is a vision-reading flake (model wrote only e2e4 instead of e2e4+g2g4). norm -11% on one run is within noise. Reverted.
+
+Decision: keep only `max_tokens 65536` on top of `reasoning_effort=high` default; revert batch/sleep/finish prompt changes.
