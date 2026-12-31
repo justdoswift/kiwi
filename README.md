@@ -102,7 +102,13 @@ export KIWI_TIME_BUDGET_SEC=1200
 
 ### subagent (top-level tool, alongside codemode)
 
-`subagent({prompt, max_turns?})` runs a child agent synchronously: fresh context, its own QuickJS runtime, the same codemode tool (children do not get `subagent`, so depth is 1), its own trace file (`...-subagent.jsonl`), and returns the child's final report as the tool result. No parallel fan-out, no role registry — a simple delegation like fx's.
+`subagent({prompt, agent?, max_turns?, model?})` runs a child agent synchronously in-process: fresh context, its own QuickJS runtime, the same codemode tool (children do not get `subagent`), its own trace file, and returns the child's final report as the tool result. `agent` picks a role:
+- `quick` (thinking off, read-only): fast recon, file/symbol lookup, simple checks. `tools.write`/`tools.edit` are disabled in its sandbox.
+- `worker` (thinking high): scoped implementation and edits, with validation.
+- `reviewer` (thinking high, read-only): review of code changes or plans.
+- `oracle` (thinking max, read-only): hard bugs, architecture, tradeoffs, important decisions.
+
+Parallel fan-out: `subagent({ tasks: [{ agent: "quick", prompt: "..." }, ...] })` (up to 3 tasks; `workflow: "parallel", args: { tasks: [...] }` also accepted) runs the tasks concurrently as child kiwi processes (each with its own role prompt, thinking tier, read-only enforcement and session-less run) and returns `{ parallel: true, results: [{ agent, ok, exit_code, output }], subagent_ms }`.
 - `text(...)` — print output back to the model.
 
 ### Codemode syntax errors
