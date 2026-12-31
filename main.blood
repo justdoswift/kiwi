@@ -70,11 +70,11 @@ pub fn eval_js(h: QjsHandle, code: str, timeout_ms: u32) -> str needs { Qjs } fa
 }
 
 pub fn version_text() -> str {
-    "sweetest 0.0.5"
+    "sweetest 0.0.6"
 }
 
 pub fn help_text() -> str {
-    let s = "sweetest 0.0.5 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
+    let s = "sweetest 0.0.6 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
     std.text.push(mut s, "Usage:\n")
     std.text.push(mut s, "  sweetest agent [--session <id>] [--resume <id>] [--max-turns N] <prompt> [max_turns]\n")
     std.text.push(mut s, "  sweetest chat <prompt>\n")
@@ -97,7 +97,7 @@ pub fn help_text() -> str {
     std.text.push(mut s, "Agent flags:\n")
     std.text.push(mut s, "  --session <id>   Save this run under session <id> (continues it if it exists)\n")
     std.text.push(mut s, "  --resume <id>    Continue an existing session\n")
-    std.text.push(mut s, "  --max-turns N    Turn limit (default 12; a trailing numeric argument also works)\n\n")
+    std.text.push(mut s, "  --max-turns N    Turn limit (default unlimited; a trailing numeric argument also works)\n\n")
     std.text.push(mut s, "Environment:\n")
     std.text.push(mut s, "  SWEETEST_BASE_URL / SWEETEST_API_KEY / SWEETEST_MODEL   OpenAI-compatible endpoint (default http://127.0.0.1:3425/v1, magpie, openkodo/deepseek-v4.1-flash-1214)\n")
     std.text.push(mut s, "  SWEETEST_LOG_DIR          Trace directory (SWEETEST_LOG=0 disables tracing)\n")
@@ -160,22 +160,26 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
         let prompt = if args.len() > 1u64 { args[1].clone() } else { "Say hi in 3 words.".clone() }
         provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited } {
             provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
-                let out = smoke_chat(prompt)?
-                std.sys.Stdio.write_out(out)?
+                provide { LlmPumpLive } {
+                    let out = smoke_chat(prompt)?
+                    std.sys.Stdio.write_out(out)?
+                }
             }
         }
     } else if cmd == "serve" {
         provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited } {
             provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
-                provide { Qjs } {
-                    let rc = serve_main()
-                    std.sys.Stdio.write_out("")?
-                    let _ = rc
+                provide { LlmPumpLive } {
+                    provide { Qjs } {
+                        let rc = serve_main()
+                        std.sys.Stdio.write_out("")?
+                        let _ = rc
+                    }
                 }
             }
         }
     } else if cmd == "tui" {
-        let max_turns = 12u64
+        let max_turns = 0u64
         let session_id = ""
         let resume = false
         let i = 1u64
@@ -220,15 +224,17 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
         }
         provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited } {
             provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
-                provide { Qjs } {
-                    provide { terminal.HostSys } {
-                        let _ = tui_main(cfg, sid.clone(), spath.clone(), max_turns)?
+                provide { LlmPumpLive } {
+                    provide { Qjs } {
+                        provide { terminal.HostSys } {
+                            let _ = tui_main(cfg, sid.clone(), spath.clone(), max_turns)?
+                        }
                     }
                 }
             }
         }
     } else if cmd == "repl" {
-        let max_turns = 12u64
+        let max_turns = 0u64
         let session_id = ""
         let resume = false
         let i = 1u64
@@ -273,15 +279,17 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
         }
         provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited } {
             provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
-                provide { Qjs } {
-                    let _ = repl_main(cfg, sid.clone(), spath.clone(), max_turns)?
-                    std.sys.Stdio.eprintln("session: ${sid}  (resume: sweetest repl --resume ${sid})")
+                provide { LlmPumpLive } {
+                    provide { Qjs } {
+                        let _ = repl_main(cfg, sid.clone(), spath.clone(), max_turns)?
+                        std.sys.Stdio.eprintln("session: ${sid}  (resume: sweetest repl --resume ${sid})")
+                    }
                 }
             }
         }
     } else if cmd == "agent" {
         let prompt = ""
-        let max_turns = 12u64
+        let max_turns = 0u64
         let session_id = ""
         let resume = false
         let i = 1u64
@@ -332,11 +340,13 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
         }
         provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited } {
             provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
-                provide { Qjs } {
-                    let out = run_agent_ex(cfg, prompt, max_turns, 0u64, spath.clone())?
-                    std.sys.Stdio.write_out("${out}\n")?
-                    if spath.len() > 0u64 {
-                        std.sys.Stdio.eprintln("session: ${sid}  (resume: sweetest agent --resume ${sid} \"<prompt>\")")
+                provide { LlmPumpLive } {
+                    provide { Qjs } {
+                        let out = run_agent_ex(cfg, prompt, max_turns, 0u64, spath.clone())?
+                        std.sys.Stdio.write_out("${out}\n")?
+                        if spath.len() > 0u64 {
+                            std.sys.Stdio.eprintln("session: ${sid}  (resume: sweetest agent --resume ${sid} \"<prompt>\")")
+                        }
                     }
                 }
             }

@@ -20,7 +20,7 @@ on Linux), no external runtime, no Node/Bun.
 |---|---|
 | `main.blood` | CLI entry: `sweetest` (REPL in a terminal, help otherwise), `sweetest repl`, `sweetest tui`, `sweetest chat <prompt>`, `sweetest agent <prompt> [max_turns]`, `sweetest skills`, `sweetest sessions`, `sweetest serve --stdio`; the `@export("blood_tool_call")` bridge |
 | `repl.blood` | interactive REPL: reads a line, runs one agent turn on a persistent session, streams the reply to stdout |
-| `tui.blood` | full-screen TUI on `pkg/terminal`: transcript with scrolling, input box, streaming replies, tool lines, status bar, Ctrl-C abort; falls back to `repl` when stdin is not a TTY |
+| `tui.blood` | full-screen TUI on `pkg/terminal`: Markdown-rendered transcript with scrolling, input box, streaming replies, thinking/elapsed timer, status bar, Ctrl-C abort; slash commands (`/help`, `/model`, `/image`, `/file`, `/new`, `/resume`, `/clear`, `/stats`, `/quit`) with a completion palette; image/file attachments via `/image`/`/file`, Ctrl+V clipboard image or pasted/dropped path; falls back to `repl` when stdin is not a TTY |
 | `skills.blood` | Noodle-style skills: scans `.agents/skills/*/SKILL.md`, parses frontmatter (`name`, `description`, `schedule`), injects metadata-only into the prompt (body read on demand) |
 | `agent.blood` | agent loop: messages, tool calls, retries, compaction, subagent recursion, trace events |
 | `llm.blood` | OpenAI-compatible streaming chat client (SSE via `http.Client` + `http.SseParser`) |
@@ -69,7 +69,7 @@ export SWEETEST_TIME_BUDGET_SEC=1200
 /tmp/sweetest chat "Say hi in 3 words."
 ```
 
-`agent` flags: `--session <id>` saves the run under a named session (continues it if it already exists), `--resume <id>` continues an existing session (errors if missing), `--max-turns N` overrides the turn limit (a trailing numeric argument also works). Every agent run also auto-saves a session under a generated id and prints `session: <id>` on stderr at the end. The session file is JSONL (one message JSON object per line) at `$SWEETEST_SESSION_DIR` (default `~/.local/share/sweetest/sessions`). Content deltas stream to stderr live when stderr is a TTY (or `SWEETEST_STREAM=1`); stdout carries only the final answer. `sessions` lists saved sessions with message counts.
+`agent` flags: `--session <id>` saves the run under a named session (continues it if it already exists), `--resume <id>` continues an existing session (errors if missing), `--max-turns N` sets a turn limit (default unlimited, like Sweet; a trailing numeric argument also works). Every agent run also auto-saves a session under a generated id and prints `session: <id>` on stderr at the end. The session file is JSONL (one message JSON object per line) at `$SWEETEST_SESSION_DIR` (default `~/.local/share/sweetest/sessions`). Content deltas stream to stderr live when stderr is a TTY (or `SWEETEST_STREAM=1`); stdout carries only the final answer. `sessions` lists saved sessions with message counts.
 
 | env | meaning |
 |---|---|

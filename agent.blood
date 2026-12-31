@@ -5,7 +5,7 @@ pub fn codemode_tool_json() -> str {
 }
 
 pub fn subagent_tool_json() -> str {
-    r#"{"type":"function","function":{"name":"subagent","description":"Delegate a self-contained task to a child agent with its own fresh context and the same codemode tool. Synchronous: returns the child's final report. Give exact paths, symbols and the output you need; the child cannot see your conversation.","parameters":{"type":"object","properties":{"prompt":{"type":"string","description":"Self-contained task for the child agent."},"max_turns":{"type":"integer","description":"Turn limit for the child (default 20)."},"model":{"type":"string","description":"Optional model id override for the child (e.g. a cheaper or stronger model for this subtask); defaults to the parent model."}},"required":["prompt"]}}}"#
+    r#"{"type":"function","function":{"name":"subagent","description":"Delegate a self-contained task to a child agent with its own fresh context and the same codemode tool. Synchronous: returns the child's final report. Give exact paths, symbols and the output you need; the child cannot see your conversation.","parameters":{"type":"object","properties":{"prompt":{"type":"string","description":"Self-contained task for the child agent."},"max_turns":{"type":"integer","description":"Turn limit for the child (default 0 = unlimited)."},"model":{"type":"string","description":"Optional model id override for the child (e.g. a cheaper or stronger model for this subtask); defaults to the parent model."}},"required":["prompt"]}}}"#
 }
 
 /// Tools exposed at a given depth: depth 0 gets codemode + subagent, deeper children only codemode.
@@ -188,12 +188,12 @@ pub fn subagent_system_prompt() -> str {
     s
 }
 
-pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
+pub fn run_agent(cfg: LlmConfig, user_prompt: str, max_turns: u64) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
     run_agent_ex(cfg, user_prompt, max_turns, 0u64, "")?
 }
 
 /// CLI entry: streams content deltas to stderr when it is a TTY (or SWEETEST_STREAM=1), like before events existed.
-pub fn run_agent_ex(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64, session_path: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
+pub fn run_agent_ex(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64, session_path: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
     let stream_env = env_or("SWEETEST_STREAM", "auto")
     let stream_on = if stream_env == "1" { true } else if stream_env == "0" { false } else { std.sys.Stdio.is_tty(2) }
     run_agent_ex_sink(cfg, user_prompt, max_turns, depth, session_path, |kind: str, data: str| -> bool {
@@ -212,7 +212,13 @@ pub fn run_agent_ex(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64
 
 /// Runs the agent and reports structured events to on_event(kind, data).
 /// For kind "text.delta" data is the raw content delta; otherwise data is a JSON object body (no braces).
-pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64, session_path: str, on_event: |str, str| -> bool) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
+pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64, session_path: str, on_event: |str, str| -> bool) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
+    run_agent_ex_sink_att(cfg, user_prompt, "", max_turns, depth, session_path, on_event)?
+}
+
+/// Like [[run_agent_ex_sink]] but appends pre-built OpenAI content blocks (comma-separated JSON, e.g.
+/// image_url entries) after the text part of the user message.
+pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str, max_turns: u64, depth: u64, session_path: str, on_event: |str, str| -> bool) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
     let log_dir = trace_dir()
     let mode = if depth == 0u64 { "agent" } else { "subagent" }
     let tr = trace_open(log_dir.clone(), mode)
@@ -229,7 +235,7 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
     } else { subagent_system_prompt() }
     let tools_json = tools_json_for(depth)
     let argv = std.text.join(std.os.args(), " ")
-    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.5\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
+    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.6\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
     let msgs: Vec<str> = []
     let resumed_n = 0u64
     if session_path.len() > 0u64 {
@@ -245,7 +251,11 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
         msgs.push("{\"role\":\"system\",\"content\":${sys}}")
     }
     let up = json_escape(user_prompt.clone())
-    msgs.push("{\"role\":\"user\",\"content\":${up}}")
+    if image_blocks.len() > 0u64 {
+        msgs.push("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${up}},${image_blocks}]}")
+    } else {
+        msgs.push("{\"role\":\"user\",\"content\":${up}}")
+    }
     trace_emit(mut tr, "user_prompt", "\"text\":${json_escape(user_prompt.clone())},\"chars\":${std.text.show(user_prompt.len())}")
     let h = Qjs.qjs_new(64u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return "error: qjs_new failed"
     defer Qjs.qjs_free(h)
@@ -270,7 +280,8 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
     let last_prompt_tokens = 0u64
     let silent_turns = 0u64
     let reminder_on = env_or("SWEETEST_PROGRESS_REMINDER", "1") != "0"
-    while turn < max_turns {
+    // max_turns == 0 means no turn limit (time budget is the guard, as in Sweet).
+    while max_turns == 0u64 || turn < max_turns {
         turn += 1u64
         if compact_at > 0u64 && last_prompt_tokens >= compact_at {
             let before = std.text.join(msgs, ",").len()
@@ -318,7 +329,11 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
         while attempt < max_attempts && !got_reply {
             attempt += 1u64
             r = try {
-                chat_stream(cfg, body.clone(), |d: str| -> bool { on_event("text.delta", d) })?
+                chat_stream_ev(cfg, body.clone(), |k: str, d: str| -> bool {
+                    if k == "reasoning" { on_event("thinking.delta", d) }
+                    else if k == "tick" { on_event("tick", "") }
+                    else { on_event("text.delta", d) }
+                })?
             } catch {
                 _ => {
                     let e = LlmReply {}
@@ -402,7 +417,7 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
                 eval_js(h, code, 600000u32)?
             } else if tc.name == "subagent" {
                 let sprompt = arg_str(tc.arguments.clone(), "prompt") ?? ""
-                let smax = arg_u64(tc.arguments.clone(), "max_turns") ?? 20u64
+                let smax = arg_u64(tc.arguments.clone(), "max_turns") ?? 0u64
                 let smodel = arg_str(tc.arguments.clone(), "model") ?? ""
                 if sprompt.len() == 0u64 {
                     "{\"ok\":false,\"error\":\"subagent: missing prompt\"}"

@@ -68,8 +68,95 @@ priv fn apply_chunk(mut acc: Acc, data: str) fails { std.json.Bad } {
     }
 }
 
-/// Streams one chat completion over SSE. `on_delta` sees each content delta; return false to stop early.
-pub fn chat_stream(cfg: LlmConfig, body: str, on_delta: |str| -> bool) -> LlmReply needs { http.Client } fails { http.ClientError, http.InvalidHeader, http.BadReply } {
+/// Streams one chat completion over SSE. \`on_delta\` sees each content delta; return false to stop early.
+pub fn chat_stream(cfg: LlmConfig, body: str, on_delta: |str| -> bool) -> LlmReply needs { LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply } {
+    chat_stream_ev(cfg, body, |kind: str, t: str| -> bool { if kind == "text" { on_delta(t) } else { true } })?
+}
+
+/// Streaming pump service: reads SSE on a worker thread and delivers deltas plus ~100ms "tick"
+/// events to the callback on the calling thread. Provided by [[LlmPumpLive]] at the entry.
+pub service LlmPump {
+    fn run(cfg: LlmConfig, body: str, on_ev: |str, str| -> bool) -> LlmReply fails { http.ClientError, http.InvalidHeader, http.BadReply }
+}
+
+/// Worker-thread implementation: deliver "reasoning" / "text" deltas and "tick" on a 100ms timer.
+pub layer LlmPumpLive: LlmPump needs { http.Client, std.tasks.Tasks } {
+    fn run(cfg: LlmConfig, body: str, on_ev: |str, str| -> bool) -> LlmReply fails { http.ClientError, http.InvalidHeader, http.BadReply } {
+        let ch: std.sync.Channel<str> = std.sync.Channel.new<str>(0u64)
+        let sink = ch.sink()
+        let reply = LlmReply {}
+        let dropped = false
+        scope {
+            let t = fork {
+                llm_stream_worker(cfg.clone(), body.clone(), sink)
+            }
+            let running = true
+            while running {
+                let have = false
+                let evk = ""
+                let evd = ""
+                match ch.recv_timeout(100000000u64) {
+                    .Ok(msg) => {
+                        if msg.len() >= 1u64 {
+                            let tag = msg.byte(0u64)
+                            if msg.len() == 1u64 && tag == 68u8 {
+                                running = false
+                            } else if tag == 82u8 {
+                                have = true
+                                evk = "reasoning"
+                                evd = msg[1u64..msg.len()].clone()
+                            } else if tag == 84u8 {
+                                have = true
+                                evk = "text"
+                                evd = msg[1u64..msg.len()].clone()
+                            }
+                        }
+                    }
+                    .Err(std.sync.RecvTimeoutError.Timeout) => {
+                        have = true
+                        evk = "tick"
+                        evd = ""
+                    }
+                    .Err(std.sync.RecvTimeoutError.Closed) => { running = false }
+                }
+                if have && !dropped {
+                    if !on_ev(evk, evd) { dropped = true }
+                }
+            }
+            reply = std.tasks.Task.join_ok(move t)
+        }
+        std.sync.Sink.release<str>(move sink)
+        ch.close()
+        let _ = std.sync.Channel.into_vec<str>(move ch)
+        reply
+    }
+}
+
+/// Same as [[chat_stream]] but reports reasoning and content deltas through one callback:
+/// \`kind\` is "reasoning", "text" or "tick". Return false to stop streaming early.
+pub fn chat_stream_ev(cfg: LlmConfig, body: str, on_ev: |str, str| -> bool) -> LlmReply needs { LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply } {
+    LlmPump.run(cfg, body, on_ev)?
+}
+
+/// Runs on the worker thread: performs the HTTP request, sends "R<payload>"/"T<payload>" deltas and
+/// a final "D" sentinel, and returns the accumulated reply. Transport errors become a status-0 reply.
+priv fn llm_stream_worker(cfg: LlmConfig, body: str, sink: std.sync.Sink<str>) -> LlmReply needs { http.Client } {
+    let out = try {
+        llm_stream_core(cfg, body, sink)?
+    } catch {
+        _ => {
+            let e = LlmReply {}
+            e.status = 0u16
+            e.finish_reason = "transport_error"
+            e.error = "transport error (ClientError / InvalidHeader / BadReply)"
+            e
+        }
+    }
+    let _ = sink.try_send("D")
+    out
+}
+
+priv fn llm_stream_core(cfg: LlmConfig, body: str, sink: std.sync.Sink<str>) -> LlmReply needs { http.Client } fails { http.ClientError, http.InvalidHeader, http.BadReply } {
     let url = "${cfg.base_url}/chat/completions"
     let req = http.ClientRequest.post(url)
         .with_json_body(body)
@@ -113,10 +200,15 @@ pub fn chat_stream(cfg: LlmConfig, body: str, on_delta: |str| -> bool) -> LlmRep
                     if e.data == "[DONE]" { more = false } else {
                         if !got_first { got_first = true; first_ms = (std.perf.now_ns() - t0) / 1000000u64 }
                         let before_len = acc.content.len()
+                        let before_len_r = acc.reasoning.len()
                         try { apply_chunk(mut acc, e.data)? } catch { std.json.Bad { .. } => { } }
+                        if acc.reasoning.len() > before_len_r {
+                            let rdelta = acc.reasoning[before_len_r..acc.reasoning.len()].clone()
+                            let _ = sink.try_send("R${rdelta}")
+                        }
                         if acc.content.len() > before_len {
                             let delta = acc.content[before_len..acc.content.len()].clone()
-                            if !on_delta(delta) { more = false }
+                            let _ = sink.try_send("T${delta}")
                         }
                     }
                 } else {

@@ -4,9 +4,25 @@ namespace sweetest
 
 priv const TUI_NONE: u64 = 0xffff_ffff_ffff_ffffu64
 
+priv struct TuiAttachment {
+    kind: u64 = 0u64   // 0 image, 1 other file
+    path: str = ""
+    name: str = ""
+    chars: u64 = 0u64
+}
+
+priv struct TuiCmd {
+    name: str = ""
+    hint: str = ""
+    desc: str = ""
+}
+
 priv struct TuiItem {
-    kind: u64 = 0u64   // 0 user, 1 assistant, 2 tool, 3 note
+    kind: u64 = 0u64   // 0 user, 1 assistant, 2 tool-summary, 3 note, 4 error
     text: str = ""
+    md_w: u64 = 0u64
+    md_len: u64 = 0xffff_ffff_ffff_ffffu64
+    md_lines: Vec<str> = []
 }
 
 priv struct TuiLine {
@@ -28,9 +44,35 @@ priv struct Tui {
     model: str = ""
     turns: u64 = 0u64
     tokens: u64 = 0u64
+    ctx_used: u64 = 0u64
+    ctx_total: u64 = 0u64
+    rate10: u64 = 0u64
+    live_chars: u64 = 0u64
+    gen_first_ns: u64 = 0u64
     last_draw_ns: u64 = 0u64
+    shown_sec: u64 = 0u64
     cur_asst: u64 = TUI_NONE
     cur_tool: u64 = TUI_NONE
+    // Turn phase tracking for the thinking line.
+    turn_start_ns: u64 = 0u64
+    thinking_ns: u64 = 0u64
+    thinking_chars: u64 = 0u64
+    thinking_tokens: u64 = 0u64
+    tools_running: u64 = 0u64
+    tools_done: u64 = 0u64
+    tools_cmds: u64 = 0u64
+    tools_reads: u64 = 0u64
+    tools_edits: u64 = 0u64
+    tools_search: u64 = 0u64
+    tools_other: u64 = 0u64
+    tools_failed: u64 = 0u64
+    tool_summary_idx: u64 = TUI_NONE
+    hit_max_turns: bool = false
+    // Attachments, slash menu and current session file.
+    attachments: Vec<TuiAttachment> = []
+    slash_index: u64 = 0u64
+    slash_dismissed: bool = false
+    spath: str = ""
 }
 
 priv fn tui_style_dim() -> terminal.Style {
@@ -51,6 +93,95 @@ priv fn tui_style_note() -> terminal.Style {
 
 priv fn tui_style_err() -> terminal.Style {
     terminal.style_fg(terminal.ansi(1u8))
+}
+
+priv fn tui_style_bold() -> terminal.Style {
+    terminal.style_full(terminal.Color.Default, terminal.Color.Default, terminal.ATTR_BOLD)
+}
+
+priv struct TuiSgr {
+    fg: i64 = -1i64
+    flags: u64 = 0u64
+}
+
+priv fn tui_sgr_apply(mut sg: TuiSgr, code: u64) {
+    if code == 0u64 {
+        sg.fg = -1i64
+        sg.flags = 0u64
+    } else if code == 1u64 { sg.flags = sg.flags | 1u64 }
+    else if code == 2u64 { sg.flags = sg.flags | 2u64 }
+    else if code == 3u64 { sg.flags = sg.flags | 4u64 }
+    else if code == 4u64 { sg.flags = sg.flags | 8u64 }
+    else if code == 9u64 { sg.flags = sg.flags | 16u64 }
+    else if code == 7u64 { sg.flags = sg.flags | 32u64 }
+    else if code == 22u64 { sg.flags = sg.flags - (sg.flags & 3u64) }
+    else if code == 23u64 { sg.flags = sg.flags - (sg.flags & 4u64) }
+    else if code == 24u64 { sg.flags = sg.flags - (sg.flags & 8u64) }
+    else if code == 29u64 { sg.flags = sg.flags - (sg.flags & 16u64) }
+    else if code == 27u64 { sg.flags = sg.flags - (sg.flags & 32u64) }
+    else if code >= 30u64 && code <= 37u64 { sg.fg = (code - 30u64).to_i64() }
+    else if code == 39u64 { sg.fg = -1i64 }
+    else if code >= 90u64 && code <= 97u64 { sg.fg = (code - 82u64).to_i64() }
+}
+
+priv fn tui_sgr_style(sg: TuiSgr) -> terminal.Style {
+    let attr = terminal.ATTR_NONE
+    if (sg.flags & 1u64) != 0u64 { attr = terminal.attr_with(attr, terminal.ATTR_BOLD) }
+    if (sg.flags & 2u64) != 0u64 { attr = terminal.attr_with(attr, terminal.ATTR_DIM) }
+    if (sg.flags & 4u64) != 0u64 { attr = terminal.attr_with(attr, terminal.ATTR_ITALIC) }
+    if (sg.flags & 8u64) != 0u64 { attr = terminal.attr_with(attr, terminal.ATTR_UNDERLINE) }
+    if (sg.flags & 16u64) != 0u64 { attr = terminal.attr_with(attr, terminal.ATTR_STRIKE) }
+    if (sg.flags & 32u64) != 0u64 { attr = terminal.attr_with(attr, terminal.ATTR_REVERSE) }
+    let fg = if sg.fg < 0i64 { terminal.Color.Default } else { terminal.ansi(sg.fg.to_u8()) }
+    terminal.style_full(fg, terminal.Color.Default, attr)
+}
+
+/// Draws one line that may contain ANSI SGR sequences (from md.to_ansi) into a grid row.
+priv fn tui_draw_ansi(mut g: terminal.Grid, row: u64, width: u64, s: str) {
+    let sg = TuiSgr {}
+    let cx = 0u64
+    let seg = 0u64
+    let i = 0u64
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == 27u8 && i + 1u64 < n && s.byte(i + 1u64) == 91u8 {
+            if i > seg && cx < width {
+                let piece = s[seg..i].clone()
+                cx = terminal.put_str_clipped(mut g, cx, row, width - cx, piece, tui_sgr_style(sg))
+            }
+            let j = i + 2u64
+            let num = 0u64
+            let have = false
+            while j < n {
+                let c = s.byte(j)
+                if c == 109u8 {
+                    if have { tui_sgr_apply(mut sg, num) }
+                    j += 1u64
+                    break
+                } else if c == 59u8 {
+                    if have { tui_sgr_apply(mut sg, num) }
+                    num = 0u64
+                    have = false
+                    j += 1u64
+                } else if c >= 48u8 && c <= 57u8 {
+                    num = num * 10u64 + (c - 48u8).to_u64()
+                    have = true
+                    j += 1u64
+                } else {
+                    j += 1u64
+                }
+            }
+            i = j
+            seg = j
+            continue
+        }
+        i += 1u64
+    }
+    if seg < n && cx < width {
+        let piece = s[seg..n].clone()
+        let _ = terminal.put_str_clipped(mut g, cx, row, width - cx, piece, tui_sgr_style(sg))
+    }
 }
 
 /// Wraps text at display width, honoring newlines.
@@ -87,27 +218,48 @@ priv fn tui_push_wrapped(mut out: Vec<TuiLine>, text: str, width: u64, kind: u64
     }
 }
 
-priv fn tui_build_lines(st: Tui, width: u64) -> Vec<TuiLine> {
+priv fn tui_build_lines(mut st: Tui, width: u64) -> Vec<TuiLine> {
     let out: Vec<TuiLine> = []
-    for it in st.items {
-        if it.kind == 0u64 {
+    let idx = 0u64
+    while idx < st.items.len() {
+        let kind = st.items[idx].kind
+        if kind == 0u64 {
             let ww = if width > 2u64 { width - 2u64 } else { width }
-            let lines = tui_wrap(it.text.clone(), ww)
-            let i = 0u64
+            let lines = tui_wrap(st.items[idx].text.clone(), ww)
+            let li = 0u64
             for l in lines {
-                let prefix = if i == 0u64 { "› " } else { "  " }
+                let prefix = if li == 0u64 { "› " } else { "  " }
                 out.push(TuiLine { text: "${prefix}${l}", kind: 1u64 })
-                i += 1u64
+                li += 1u64
             }
-        } else if it.kind == 1u64 {
-            tui_push_wrapped(mut out, it.text.clone(), width, 2u64)
-        } else if it.kind == 2u64 {
-            out.push(TuiLine { text: it.text.clone(), kind: 3u64 })
-        } else if it.kind == 4u64 {
-            tui_push_wrapped(mut out, it.text.clone(), width, 5u64)
+        } else if kind == 1u64 {
+            let n = st.items[idx].text.len()
+            if st.items[idx].md_w != width || st.items[idx].md_len != n {
+                let rendered = md.to_ansi(st.items[idx].text.clone(), width)
+                let parts = std.text.split(rendered.clone(), "
+")
+                let ls: Vec<str> = []
+                let pi = 0u64
+                while pi < parts.len() {
+                    if !(pi + 1u64 == parts.len() && parts[pi].len() == 0u64) {
+                        ls.push(parts[pi].clone())
+                    }
+                    pi += 1u64
+                }
+                st.items[idx].md_lines = ls
+                st.items[idx].md_w = width
+                st.items[idx].md_len = n
+            }
+            let ml = st.items[idx].md_lines.clone()
+            for l in ml {
+                out.push(TuiLine { text: l.clone(), kind: 7u64 })
+            }
+        } else if kind == 4u64 {
+            tui_push_wrapped(mut out, st.items[idx].text.clone(), width, 5u64)
         } else {
-            tui_push_wrapped(mut out, it.text.clone(), width, 4u64)
+            tui_push_wrapped(mut out, st.items[idx].text.clone(), width, 4u64)
         }
+        idx += 1u64
     }
     out
 }
@@ -137,37 +289,213 @@ priv fn tui_input_view(input: str, cursor: u64, max_w: u64) -> (str, u64) {
     (input[sb..input.len()].clone(), w)
 }
 
+/// Streaming speed while a reply is arriving (chars/s, ASCII+text approximation).
+priv fn tui_live_rate(st: Tui) -> str {
+    if st.gen_first_ns == 0u64 || st.live_chars == 0u64 { return "" }
+    let dns = std.perf.now_ns() - st.gen_first_ns
+    if dns < 200000000u64 { return "" }
+    let secs = dns / 1000000000u64
+    if secs < 1u64 { secs = 1u64 }
+    "${std.text.show(st.live_chars / secs)} char/s"
+}
+
+/// Right-hand status text: context usage percentage and last response rate.
+priv fn tui_status_right(st: Tui) -> str {
+    let out = ""
+    if st.ctx_total > 0u64 && st.ctx_used > 0u64 {
+        let pct10 = st.ctx_used * 1000u64 / st.ctx_total
+        let pct = if pct10 > 1000u64 { 1000u64 } else { pct10 }
+        std.text.push(mut out, "ctx ${std.text.show(pct / 10u64)}.${std.text.show(pct % 10u64)}%")
+    }
+    if st.rate10 > 0u64 {
+        if out.len() > 0u64 { std.text.push(mut out, " · ") }
+        std.text.push(mut out, "${std.text.show(st.rate10 / 10u64)}.${std.text.show(st.rate10 % 10u64)} tok/s")
+    }
+    out
+}
+
+/// Formats a count with thousands separators (1234 -> 1,234).
+priv fn tui_fmt_count(n: u64) -> str {
+    let s = std.text.show(n)
+    if n < 1000u64 { return s }
+    let out = ""
+    let len = s.len()
+    for i in 0..len {
+        if i > 0u64 && (len - i) % 3u64 == 0u64 { std.text.push(mut out, ",") }
+        std.text.push_scalar(mut out, s.byte(i).to_u32())
+    }
+    out
+}
+
+/// Spinner + status shown below the newest content while a turn is running.
+/// Returns "" when the turn is not busy.
+priv fn tui_loading_line(st: Tui, now_ns: u64) -> str {
+    if !st.busy { return "" }
+    let elapsed_s = if st.turn_start_ns > 0u64 && now_ns > st.turn_start_ns { (now_ns - st.turn_start_ns) / 1000000000u64 } else { 0u64 }
+    let fi = elapsed_s % 4u64
+    let frames = "▫▪■▪"
+    let mark = frames[fi * 3u64..(fi + 1u64) * 3u64].clone()
+    let label = if st.tools_running > 0u64 {
+        "正在运行工具"
+    } else if st.cur_asst != TUI_NONE {
+        "正在回答"
+    } else {
+        "正在思考"
+    }
+    let out = "${mark} ${label} · ${std.text.show(elapsed_s)}秒"
+    let think_tokens = st.thinking_tokens
+    if think_tokens == 0u64 && st.thinking_chars > 0u64 {
+        think_tokens = st.thinking_chars / 4u64
+        if think_tokens == 0u64 { think_tokens = 1u64 }
+    }
+    if think_tokens > 0u64 && (label == "正在思考" || label == "正在回答") {
+        std.text.push(mut out, " · ${tui_fmt_count(think_tokens)} 词元")
+    }
+    out
+}
+
+/// Looks up the model's context window from the gateway's /v1/models (fallback: SWEETEST_CONTEXT_WINDOW).
+priv fn tui_fetch_ctx_total(cfg: LlmConfig) -> u64 needs { http.Client, std.sys.Env } {
+    let env_cw = std.num.parse_u64(env_or("SWEETEST_CONTEXT_WINDOW", "")) ?? 0u64
+    if env_cw > 0u64 { return env_cw }
+    let opts = http.RequestOptions { bearer: .Some(cfg.api_key.clone()), timeout: .Some(http.ClientTimeout { connect_ms: 2000u64, headers_ms: 4000u64, total_ms: 6000u64, idle_ms: 4000u64 }), max_response_bytes: .Some(4u64 * 1024u64 * 1024u64) }
+    let body = try {
+        let resp = http.Client.get("${cfg.base_url}/models", opts)?
+        resp.text()?
+    } catch { _ => "" }
+    if body.len() == 0u64 { return 0u64 }
+    let b = std.bytes.of_str(body.clone())
+    let c = std.json.Cursor.new(b)
+    let found = 0u64
+    try {
+        if c.opt_field("data")? is .Some(arr) {
+            let it = arr
+            while it.next_elem()? is .Some(el) {
+                let id = try { el.str_or("id", "")? } catch { _ => "" }
+                if id == cfg.model {
+                    let cw = try { el.u64_or("context_window", 0u64)? } catch { _ => 0u64 }
+                    if cw == 0u64 { cw = try { el.u64_or("context_length", 0u64)? } catch { _ => 0u64 } }
+                    if cw > 0u64 { found = cw }
+                }
+            }
+        }
+    } catch { _ => () }
+    found
+}
+
+priv fn tui_fit_width(s: str, maxw: u64) -> str {
+    let out = ""
+    let w = 0u64
+    let it = std.text.chars(s)
+    while it.next() is .Some(c) {
+        let cw = ui.tokens.scalar_width(c)
+        if w + cw > maxw { break }
+        std.text.push_scalar(mut out, c)
+        w += cw
+    }
+    out
+}
+
+priv fn tui_pad_width(s: str, width: u64, wm: ui.tokens.WidthMethod) -> str {
+    let out = s.clone()
+    let w = ui.tokens.str_width_with(s.clone(), wm)
+    if w < width {
+        std.text.push(mut out, std.text.repeat(" ", width - w))
+    }
+    out
+}
+
 // --- rendering -------------------------------------------------------------
 
-priv fn tui_render(mut s: terminal.Screen, mut h: terminal.Host, st: Tui) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+priv fn tui_render(mut s: terminal.Screen, mut h: terminal.Host, mut st: Tui) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let w = s.cols.to_u64()
     let ht = s.rows.to_u64()
     if w < 12u64 || ht < 5u64 { return }
     let full = terminal.rect(0u64, 0u64, w, ht)
     terminal.clear_rect(mut s.grid, full, terminal.default_style())
-    let title = " ${version_text()}  ·  ${st.model}  ·  ${st.sid}"
-    let _ = terminal.put_str_clipped(mut s.grid, 0u64, 0u64, w, title, tui_style_dim())
     let th = ht - 3u64
-    let lines = tui_build_lines(st, w)
+    let lines = tui_build_lines(mut st, w)
     let total = lines.len()
     let base = if total > th { total - th } else { 0u64 }
     let start = if st.scroll > base { 0u64 } else { base - st.scroll }
     let i = 0u64
     while i < th && start + i < total {
         let ln = lines[start + i]
-        let style = if ln.kind == 1u64 {
-            tui_style_user()
-        } else if ln.kind == 3u64 {
-            tui_style_tool()
-        } else if ln.kind == 4u64 {
-            tui_style_note()
-        } else if ln.kind == 5u64 {
-            tui_style_err()
+        if ln.kind == 7u64 {
+            tui_draw_ansi(mut s.grid, i, w, ln.text.clone())
         } else {
-            terminal.default_style()
+            let style = if ln.kind == 1u64 {
+                tui_style_user()
+            } else if ln.kind == 3u64 {
+                tui_style_tool()
+            } else if ln.kind == 4u64 {
+                tui_style_note()
+            } else if ln.kind == 5u64 {
+                tui_style_err()
+            } else if ln.kind == 6u64 {
+                tui_style_tool()
+            } else {
+                terminal.default_style()
+            }
+            let _ = terminal.put_str_clipped(mut s.grid, 0u64, i, w, ln.text.clone(), style)
         }
-        let _ = terminal.put_str_clipped(mut s.grid, 0u64, 1u64 + i, w, ln.text.clone(), style)
         i += 1u64
+    }
+    // Slash command palette, overlaid on the bottom of the transcript area.
+    let slashes = tui_slash_matches(st.input.clone(), st.slash_dismissed)
+    if slashes.len() > 0u64 && !st.busy && w >= 30u64 && th >= 6u64 {
+        let max_rows = 7u64
+        let nshow = if slashes.len() > max_rows { max_rows } else { slashes.len() }
+        let sel = if st.slash_index < slashes.len() { st.slash_index } else { 0u64 }
+        let first = if sel >= nshow { sel - nshow + 1u64 } else { 0u64 }
+        let bh = nshow + 4u64
+        let y0 = if th > bh { th - bh } else { 0u64 }
+        let _ = terminal.clear_rect(mut s.grid, terminal.rect(0u64, y0, w, bh), terminal.default_style())
+        let bar = std.text.repeat("─", w - 2u64)
+        let _ = terminal.put_str_clipped(mut s.grid, 0u64, y0, w, "╭${bar}╮", tui_style_dim())
+        let _ = terminal.put_str_clipped(mut s.grid, 0u64, y0 + 1u64, 1u64, "│", tui_style_dim())
+        let _ = terminal.put_str_clipped(mut s.grid, w - 1u64, y0 + 1u64, 1u64, "│", tui_style_dim())
+        let _ = terminal.put_str_clipped(mut s.grid, 2u64, y0 + 1u64, w - 4u64, "命令", tui_style_bold())
+        let hint = "↑↓ 选择  Tab 补全  Enter 执行  Esc 关闭"
+        let hw = ui.tokens.str_width_with(hint.clone(), s.grid.width_method)
+        if 2u64 + 4u64 + hw + 2u64 < w {
+            let _ = terminal.put_str_clipped(mut s.grid, w - 2u64 - hw, y0 + 1u64, hw, hint.clone(), tui_style_dim())
+        }
+        let _ = terminal.put_str_clipped(mut s.grid, 0u64, y0 + 2u64, w, "├${bar}┤", tui_style_dim())
+        let content_w = w - 4u64
+        let name_w = content_w * 40u64 / 100u64
+        let desc_w = if content_w > name_w + 4u64 { content_w - name_w - 4u64 } else { 4u64 }
+        let ri = 0u64
+        while ri < nshow {
+            let idx = first + ri
+            let yy = y0 + 3u64 + ri
+            let cname = slashes[idx].name.clone()
+            let chint = slashes[idx].hint.clone()
+            let cdesc = slashes[idx].desc.clone()
+            let _ = terminal.put_str_clipped(mut s.grid, 0u64, yy, 1u64, "│", tui_style_dim())
+            let _ = terminal.put_str_clipped(mut s.grid, w - 1u64, yy, 1u64, "│", tui_style_dim())
+            let marker = if idx == sel { "▸ " } else { "  " }
+            let nm_fit = tui_fit_width("/${cname}", name_w)
+            let left = "${marker}${tui_pad_width(nm_fit.clone(), name_w, s.grid.width_method)}"
+            let lstyle = if idx == sel { tui_style_bold() } else { terminal.default_style() }
+            let _ = terminal.put_str_clipped(mut s.grid, 2u64, yy, 2u64 + name_w, left.clone(), lstyle)
+            let desc = if chint.len() > 0u64 {
+                if cdesc.len() > 0u64 { "${chint} · ${cdesc}" } else { chint.clone() }
+            } else { cdesc.clone() }
+            let dfit = tui_fit_width(desc.clone(), desc_w)
+            let _ = terminal.put_str_clipped(mut s.grid, 6u64 + name_w, yy, desc_w, dfit.clone(), tui_style_dim())
+            ri += 1u64
+        }
+        let _ = terminal.put_str_clipped(mut s.grid, 0u64, y0 + 3u64 + nshow, w, "╰${bar}╯", tui_style_dim())
+    }
+    // Fixed thinking/loading line pinned right above the input box (row ht-3).
+    let ly = ht - 3u64
+    let loading = tui_loading_line(st, std.perf.now_ns())
+    if loading.len() > 0u64 {
+        let _ = terminal.put_str_clipped(mut s.grid, 0u64, ly, w, loading.clone(), tui_style_tool())
+    } else if st.attachments.len() > 0u64 {
+        let chips = tui_attach_chips(st)
+        let _ = terminal.put_str_clipped(mut s.grid, 0u64, ly, w, chips.clone(), tui_style_tool())
     }
     let iy = ht - 2u64
     let _ = terminal.put_str_clipped(mut s.grid, 0u64, iy, 2u64, "› ", tui_style_user())
@@ -177,13 +505,26 @@ priv fn tui_render(mut s: terminal.Screen, mut h: terminal.Host, st: Tui) needs 
     s.grid.cursor_row = iy
     s.grid.cursor_visible = true
     let sy = ht - 1u64
-    let status = ""
-    if st.busy {
-        std.text.push(mut status, " working…  turns ${std.text.show(st.turns)}  tokens ${std.text.show(st.tokens)}  · Ctrl-C abort")
+    let left = " ${version_text()}  ·  ${st.model}"
+    let _ = terminal.put_str_clipped(mut s.grid, 0u64, sy, w, left.clone(), tui_style_dim())
+    let body = tui_status_right(st)
+    let right = if st.busy {
+        let live = tui_live_rate(st)
+        if live.len() > 0u64 {
+            if body.len() > 0u64 { "${body} · ${live}" } else { live.clone() }
+        } else {
+            body.clone()
+        }
     } else {
-        std.text.push(mut status, " Enter send · PgUp/PgDn scroll · Ctrl-C quit · turns ${std.text.show(st.turns)}  tokens ${std.text.show(st.tokens)}")
+        body.clone()
     }
-    let _ = terminal.put_str_clipped(mut s.grid, 0u64, sy, w, status.clone(), tui_style_dim())
+    if right.len() > 0u64 {
+        let rw = ui.tokens.str_width_with(right.clone(), s.grid.width_method)
+        let lw = ui.tokens.str_width_with(left.clone(), s.grid.width_method)
+        if lw + 2u64 + rw <= w {
+            let _ = terminal.put_str_clipped(mut s.grid, w - rw - 1u64, sy, rw + 1u64, "${right} ", tui_style_dim())
+        }
+    }
     let n = terminal.Screen.present(mut s, std.perf.now_ns())
     if n > 0u64 {
         let _ = h.write(s.out.view_of())
@@ -220,6 +561,80 @@ priv fn tui_json_bool(data: str, key: str) -> bool {
     false
 }
 
+/// Counts nested tool operations in a tool.end event's `nested` array by tool name into
+/// (cmds, reads, edits, searches, other). Called with the JSON object body of the event.
+priv fn tui_count_nested(data: str) -> (u64, u64, u64, u64, u64) {
+    let cmds = 0u64
+    let reads = 0u64
+    let edits = 0u64
+    let searches = 0u64
+    let other = 0u64
+    let wrapped = "{${data}}"
+    let bytes = std.bytes.of_str(wrapped)
+    let c = std.json.Cursor.new(bytes)
+    try {
+        if c.opt_field("nested")? is .Some(arr) {
+            let it = arr
+            while it.next_elem()? is .Some(el) {
+                let name = try { el.str_or("tool", "")? } catch { _ => "" }
+                if name == "bash" { cmds += 1u64 }
+                else if name == "read" { reads += 1u64 }
+                else if name == "edit" || name == "write" { edits += 1u64 }
+                else if name == "search" { searches += 1u64 }
+                else { other += 1u64 }
+            }
+        }
+    } catch { _ => () }
+    (cmds, reads, edits, searches, other)
+}
+
+/// Sweet-style one-line summary of the tools used so far in this turn.
+priv fn tui_tool_summary_text(st: Tui) -> str {
+    let copy = st.tools_cmds + st.tools_reads + st.tools_edits + st.tools_search + st.tools_other
+    if copy == 0u64 { return "" }
+    let parts = ""
+    if st.tools_cmds > 0u64 {
+        std.text.push(mut parts, "运行了 ${std.text.show(st.tools_cmds)} 个命令")
+    }
+    if st.tools_reads > 0u64 {
+        if parts.len() > 0u64 { std.text.push(mut parts, "，") }
+        std.text.push(mut parts, "查看了 ${std.text.show(st.tools_reads)} 个文件")
+    }
+    if st.tools_search > 0u64 {
+        if parts.len() > 0u64 { std.text.push(mut parts, "，") }
+        std.text.push(mut parts, "搜索了 ${std.text.show(st.tools_search)} 次")
+    }
+    if st.tools_edits > 0u64 {
+        if parts.len() > 0u64 { std.text.push(mut parts, "，") }
+        std.text.push(mut parts, "修改了 ${std.text.show(st.tools_edits)} 个文件")
+    }
+    if st.tools_other > 0u64 {
+        if parts.len() > 0u64 { std.text.push(mut parts, "，") }
+        std.text.push(mut parts, "调用了 ${std.text.show(st.tools_other)} 个工具")
+    }
+    let mark = if st.tools_running > 0u64 {
+        "●"
+    } else if st.tools_failed > 0u64 {
+        "✗"
+    } else {
+        "✓"
+    }
+    let tail = if st.tools_running > 0u64 { " …" } else { "" }
+    "${mark} ${parts}${tail}"
+}
+
+/// Rewrites the single tool-summary item in place (creates it on the first tool of the turn).
+priv fn tui_refresh_tool_summary(mut st: Tui) {
+    let text = tui_tool_summary_text(st)
+    if text.len() == 0u64 { return }
+    if st.tool_summary_idx != TUI_NONE && st.tool_summary_idx < st.items.len() && st.items[st.tool_summary_idx].kind == 2u64 {
+        st.items[st.tool_summary_idx].text = text
+    } else {
+        st.items.push(TuiItem { kind: 2u64, text: text })
+        st.tool_summary_idx = st.items.len() - 1u64
+    }
+}
+
 priv fn tui_on_agent_event(mut st: Tui, kind: str, data: str) {
     if kind == "text.delta" {
         if st.cur_asst != TUI_NONE && st.cur_asst < st.items.len() {
@@ -230,35 +645,317 @@ priv fn tui_on_agent_event(mut st: Tui, kind: str, data: str) {
             st.items.push(TuiItem { kind: 1u64, text: data.clone() })
             st.cur_asst = st.items.len() - 1u64
         }
+        if st.gen_first_ns == 0u64 { st.gen_first_ns = std.perf.now_ns() }
+        st.live_chars += data.len()
+        // Thinking is over once answer text starts arriving.
+        st.thinking_ns = 0u64
+        st.dirty = true
+    } else if kind == "thinking.delta" {
+        st.thinking_chars += data.len()
         st.dirty = true
     } else if kind == "turn.start" {
         st.cur_asst = TUI_NONE
+        st.tool_summary_idx = TUI_NONE
+        st.tools_cmds = 0u64
+        st.tools_reads = 0u64
+        st.tools_edits = 0u64
+        st.tools_search = 0u64
+        st.tools_other = 0u64
+        st.tools_failed = 0u64
+        st.tools_done = 0u64
         st.dirty = true
     } else if kind == "tool.start" {
-        let nm = tui_json_str(data.clone(), "name")
-        st.items.push(TuiItem { kind: 2u64, text: "⚙ ${nm} …" })
-        st.cur_tool = st.items.len() - 1u64
+        st.tools_running += 1u64
         st.dirty = true
     } else if kind == "tool.end" {
-        let nm = tui_json_str(data.clone(), "name")
         let ok = tui_json_bool(data.clone(), "ok")
-        let ms = tui_json_u64(data.clone(), "duration_ms")
-        let mark = if ok { "✓" } else { "✗" }
-        let secs = ms / 1000u64
-        let line = "${mark} ${nm} (${std.text.show(secs)}s)"
-        if st.cur_tool != TUI_NONE && st.cur_tool < st.items.len() {
-            st.items[st.cur_tool].text = line
-        }
+        if st.tools_running > 0u64 { st.tools_running -= 1u64 }
+        st.tools_done += 1u64
+        if !ok { st.tools_failed += 1u64 }
         st.dirty = true
     } else if kind == "turn.end" {
-        st.turns += 1u64
-        st.tokens += tui_json_u64(data.clone(), "completion_tokens")
+        if tui_json_u64(data.clone(), "depth") == 0u64 {
+            st.turns += 1u64
+            let pt = tui_json_u64(data.clone(), "prompt_tokens")
+            let ct = tui_json_u64(data.clone(), "completion_tokens")
+            st.tokens += ct
+            let used = pt + ct
+            if used > 0u64 { st.ctx_used = used }
+            let ms = tui_json_u64(data.clone(), "duration_ms")
+            if ct > 0u64 && ms > 0u64 { st.rate10 = ct * 10000u64 / ms }
+            st.gen_first_ns = 0u64
+            st.live_chars = 0u64
+            st.thinking_ns = 0u64
+            st.tools_running = 0u64
+        }
         st.dirty = true
+    } else if kind == "tick" {
+        let now = std.perf.now_ns()
+        let sec = if st.turn_start_ns > 0u64 && now > st.turn_start_ns { (now - st.turn_start_ns) / 1000000000u64 } else { 0u64 }
+        if sec != st.shown_sec {
+            st.shown_sec = sec
+            st.dirty = true
+        }
     } else if kind == "error" {
         let msg = tui_json_str(data.clone(), "message")
         st.items.push(TuiItem { kind: 3u64, text: "error: ${msg}" })
         st.dirty = true
     }
+}
+
+priv fn tui_note(mut st: Tui, text: str) {
+    st.items.push(TuiItem { kind: 3u64, text: text.clone() })
+    st.dirty = true
+}
+
+priv fn tui_basename(path: str) -> str {
+    let i = path.len()
+    while i > 0u64 {
+        if path.byte(i - 1u64) == 47u8 { return path[i..path.len()].clone() }
+        i -= 1u64
+    }
+    path.clone()
+}
+
+priv fn tui_expand_path(raw: str) -> str needs { std.sys.Env } {
+    let p = std.text.trim(raw.clone())
+    if p.len() >= 2u64 && ((p.byte(0u64) == 34u8 && p.byte(p.len() - 1u64) == 34u8) || (p.byte(0u64) == 39u8 && p.byte(p.len() - 1u64) == 39u8)) {
+        p = p[1u64..p.len() - 1u64].clone()
+    }
+    if p.starts_with("~/") {
+        if std.sys.Env.var("HOME") is .Some(h) { return "${h}${p[1u64..p.len()].clone()}" }
+    }
+    p
+}
+
+priv fn tui_attach_chips(st: Tui) -> str {
+    let out = ""
+    let ic = 0u64
+    let fc = 0u64
+    for a in st.attachments {
+        if out.len() > 0u64 { std.text.push(mut out, "  ") }
+        if a.kind == 0u64 {
+            ic += 1u64
+            std.text.push(mut out, "[图片 ${std.text.show(ic)}] ${a.name}")
+        } else {
+            fc += 1u64
+            std.text.push(mut out, "[文件 ${std.text.show(fc)}] ${a.name}")
+        }
+    }
+    out
+}
+
+priv fn tui_add_attachment(mut st: Tui, raw: str, want: u64) needs { std.sys.Fs, std.sys.Env } {
+    let p = tui_expand_path(raw.clone())
+    if p.len() == 0u64 { tui_note(mut st, "缺少文件路径"); return }
+    let sz = try { std.sys.Fs.stat(p.clone())?.len } catch { _ => TUI_NONE }
+    if sz == TUI_NONE { tui_note(mut st, "找不到文件：${p}"); return }
+    let mime = image_mime(p.clone())
+    if mime.len() > 0u64 {
+        if want == 1u64 { tui_note(mut st, "这是图片，请用 /image 附加：${p}"); return }
+        if sz > 8u64 * 1024u64 * 1024u64 { tui_note(mut st, "图片过大（上限 8MB）：${p}"); return }
+        st.attachments.push(TuiAttachment { kind: 0u64, path: p.clone(), name: tui_basename(p.clone()), chars: sz })
+        st.dirty = true
+        return
+    }
+    if want == 0u64 { tui_note(mut st, "不是支持的图片格式（png/jpg/gif/webp/bmp）：${p}"); return }
+    if sz > 512u64 * 1024u64 { tui_note(mut st, "文件过大（上限 512KB）：${p}"); return }
+    let txt = try { std.sys.Fs.read_text(p.clone())? } catch { _ => "" }
+    if sz > 0u64 && txt.len() == 0u64 { tui_note(mut st, "无法读取文本文件（可能是二进制）：${p}"); return }
+    st.attachments.push(TuiAttachment { kind: 1u64, path: p.clone(), name: tui_basename(p.clone()), chars: txt.len() })
+    st.dirty = true
+}
+
+priv fn tui_paste_clipboard(mut st: Tui) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let dir = if std.sys.Env.var("TMPDIR") is .Some(v) { v.clone() } else { "/tmp" }
+    let sep = if dir.ends_with("/") { "" } else { "/" }
+    let path = "${dir}${sep}sweetest-clip-${std.text.show(std.sys.Process.pid())}-${std.text.show(std.perf.now_ns())}.png"
+    let script = "import AppKit; let p = NSPasteboard.general; let out = \"${path}\"; if let d = p.data(forType: .png) { try? d.write(to: URL(fileURLWithPath: out)) } else if let im = p.readObjects(forClasses: [NSImage.self], options: nil)?.first as? NSImage, let ti = im.tiffRepresentation, let r = NSBitmapImageRep(data: ti), let png = r.representation(using: .png, properties: [:]) { try? png.write(to: URL(fileURLWithPath: out)) }"
+    let c = std.sys.command("/usr/bin/swift")
+    std.sys.arg(mut c, "-e")
+    std.sys.arg(mut c, script)
+    std.sys.timeout(mut c, 20000000000u64)
+    let _ = try { std.sys.Process.run_status(c)?; true } catch { _ => false }
+    let sz = try { std.sys.Fs.stat(path.clone())?.len } catch { _ => 0u64 }
+    if sz > 0u64 {
+        tui_add_attachment(mut st, path.clone(), 0u64)
+        return
+    }
+    let cp = std.sys.command("/usr/bin/pbpaste")
+    std.sys.timeout(mut cp, 3000000000u64)
+    let o = try { std.sys.Process.run_status(cp)? } catch { _ => std.sys.Output { status: std.sys.Exit.Code { code: 1u8 }, stdout: "", stderr: "", timed_out: false, elapsed_ms: 0 } }
+    if o.stdout.len() > 0u64 { tui_insert_text(mut st, o.stdout.clone()) } else { tui_note(mut st, "剪贴板里没有图片或文本") }
+}
+
+priv fn tui_commands() -> Vec<TuiCmd> {
+    let v: Vec<TuiCmd> = []
+    v.push(TuiCmd { name: "help", hint: "", desc: "列出可用命令" })
+    v.push(TuiCmd { name: "model", hint: "[provider/model]", desc: "查看或切换模型" })
+    v.push(TuiCmd { name: "image", hint: "<路径>", desc: "附加图片" })
+    v.push(TuiCmd { name: "file", hint: "<路径>", desc: "附加文件" })
+    v.push(TuiCmd { name: "new", hint: "", desc: "开始新会话" })
+    v.push(TuiCmd { name: "resume", hint: "[ID]", desc: "恢复历史会话" })
+    v.push(TuiCmd { name: "clear", hint: "", desc: "清空当前对话" })
+    v.push(TuiCmd { name: "stats", hint: "", desc: "显示会话统计" })
+    v.push(TuiCmd { name: "quit", hint: "", desc: "退出" })
+    v
+}
+
+priv fn tui_slash_matches(input: str, dismissed: bool) -> Vec<TuiCmd> {
+    let out: Vec<TuiCmd> = []
+    if dismissed { return out }
+    if input.len() == 0u64 || input.byte(0u64) != 47u8 { return out }
+    let i = 1u64
+    while i < input.len() {
+        let b = input.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 { return out }
+        i += 1u64
+    }
+    let q = std.text.ascii_lower_str(input[1u64..input.len()].clone())
+    let cmds = tui_commands()
+    for c in cmds {
+        let nm = std.text.ascii_lower_str(c.name.clone())
+        if q.len() == 0u64 || nm.starts_with(q.clone()) {
+            out.push(TuiCmd { name: c.name.clone(), hint: c.hint.clone(), desc: c.desc.clone() })
+        }
+    }
+    out
+}
+
+priv fn tui_json_line_str(line: str, key: str) -> str {
+    let bytes = std.bytes.of_str(line.clone())
+    let c = std.json.Cursor.new(bytes)
+    let r: Option<str> = try { c.opt_str(key.clone())? } catch { std.json.Bad { .. } => Option.None }
+    if r is .Some(v) { return v.clone() }
+    ""
+}
+
+priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, http.Client } {
+    let body = text[1u64..text.len()].clone()
+    let i = 0u64
+    while i < body.len() {
+        let b = body.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 { break }
+        i += 1u64
+    }
+    let name = std.text.ascii_lower_str(body[0u64..i].clone())
+    let args = if i < body.len() { std.text.trim(body[i..body.len()].clone()) } else { "" }
+    if name.len() == 0u64 {
+        tui_note(mut st, "输入 / 选择命令，或输入 /help 查看命令列表。")
+        return true
+    }
+    if name == "help" {
+        tui_note(mut st, "命令：/help · /model [provider/model] · /image <路径> · /file <路径> · /new · /resume [ID] · /clear · /stats · /quit（Tab 补全，Enter 执行，Esc 关闭）")
+        return true
+    }
+    if name == "model" {
+        if args.len() == 0u64 {
+            tui_note(mut st, "当前模型：${st.model}（输入 /model <provider/model> 切换）")
+        } else {
+            cfg.model = args.clone()
+            st.model = args.clone()
+            st.ctx_total = tui_fetch_ctx_total(cfg.clone())
+            st.ctx_used = 0u64
+            tui_note(mut st, "模型已切换：${args}")
+        }
+        return true
+    }
+    if name == "image" {
+        if args.len() == 0u64 { tui_note(mut st, "用法：/image <图片路径>") }
+        else { tui_add_attachment(mut st, args.clone(), 0u64) }
+        return true
+    }
+    if name == "file" {
+        if args.len() == 0u64 { tui_note(mut st, "用法：/file <文件路径>") }
+        else { tui_add_attachment(mut st, args.clone(), 1u64) }
+        return true
+    }
+    if name == "new" {
+        std.Vec.clear(mut st.items)
+        std.Vec.clear(mut st.attachments)
+        st.cur_asst = TUI_NONE
+        st.cur_tool = TUI_NONE
+        st.tool_summary_idx = TUI_NONE
+        st.turns = 0u64
+        st.tokens = 0u64
+        st.ctx_used = 0u64
+        st.rate10 = 0u64
+        st.live_chars = 0u64
+        st.scroll = 0u64
+        let nsid = session_new_id()
+        let dir = session_dir()
+        st.sid = nsid.clone()
+        if dir.len() > 0u64 {
+            let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false }
+            st.spath = session_path(dir, nsid.clone())
+        } else { st.spath = "" }
+        tui_note(mut st, "已开始新会话：${nsid}")
+        return true
+    }
+    if name == "resume" {
+        let dir = session_dir()
+        if args.len() == 0u64 {
+            let c = std.sys.command("/bin/ls")
+            std.sys.arg(mut c, "-1t")
+            std.sys.arg(mut c, dir.clone())
+            std.sys.timeout(mut c, 3000000000u64)
+            let o = try { std.sys.Process.run_status(c)? } catch { _ => std.sys.Output { status: std.sys.Exit.Code { code: 1u8 }, stdout: "", stderr: "", timed_out: false, elapsed_ms: 0 } }
+            let listing = std.text.trim(o.stdout.clone())
+            if listing.len() == 0u64 { tui_note(mut st, "没有历史会话（目录：${dir}）") }
+            else { tui_note(mut st, "历史会话（/resume <ID> 恢复）：\n${clip_middle(listing.clone(), 1200u64)}") }
+            return true
+        }
+        let id = args.clone()
+        let p = session_path(dir, id.clone())
+        let loaded = session_load(p.clone())
+        let total = loaded.len()
+        if total == 0u64 {
+            tui_note(mut st, "找不到会话：${id}")
+            return true
+        }
+        std.Vec.clear(mut st.items)
+        std.Vec.clear(mut st.attachments)
+        st.cur_asst = TUI_NONE
+        st.cur_tool = TUI_NONE
+        st.tool_summary_idx = TUI_NONE
+        st.turns = 0u64
+        st.tokens = 0u64
+        st.ctx_used = 0u64
+        st.rate10 = 0u64
+        st.live_chars = 0u64
+        st.scroll = 0u64
+        st.sid = id.clone()
+        st.spath = p.clone()
+        for line in loaded {
+            let role = tui_json_line_str(line.clone(), "role")
+            let content = tui_json_line_str(line.clone(), "content")
+            if role == "user" && content.len() > 0u64 {
+                st.items.push(TuiItem { kind: 0u64, text: content.clone() })
+            } else if role == "assistant" && content.len() > 0u64 {
+                st.items.push(TuiItem { kind: 1u64, text: content.clone() })
+            }
+        }
+        tui_note(mut st, "已恢复会话：${id}（${std.text.show(total)} 条消息记录）")
+        return true
+    }
+    if name == "clear" {
+        std.Vec.clear(mut st.items)
+        st.cur_asst = TUI_NONE
+        st.cur_tool = TUI_NONE
+        st.tool_summary_idx = TUI_NONE
+        st.scroll = 0u64
+        return true
+    }
+    if name == "stats" {
+        let ctxs = if st.ctx_total > 0u64 { "${std.text.show(st.ctx_used)}/${std.text.show(st.ctx_total)}" } else { "-" }
+        tui_note(mut st, "会话 ${st.sid}\n模型 ${st.model}\n轮数 ${std.text.show(st.turns)} · 输出词元 ${std.text.show(st.tokens)} · 上下文 ${ctxs}")
+        return true
+    }
+    if name == "quit" {
+        st.quit = true
+        return true
+    }
+    false
 }
 
 // --- key / event handling --------------------------------------------------
@@ -268,10 +965,12 @@ priv fn tui_insert_text(mut st: Tui, txt: str) {
     let tail = st.input[st.cursor..st.input.len()].clone()
     st.input = "${head}${txt}${tail}"
     st.cursor += txt.len()
+    st.slash_dismissed = false
+    st.slash_index = 0u64
     st.dirty = true
 }
 
-priv fn tui_on_event(mut st: Tui, ev: terminal.Event, s: terminal.Screen) {
+priv fn tui_on_event(mut st: Tui, ev: terminal.Event, s: terminal.Screen) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     if ev is terminal.Event.Key { code, mods, kind, key, us_key } {
         if kind == terminal.KEY_RELEASE { return }
         let ctrl = (mods & terminal.MOD_CTRL) != 0u8
@@ -287,10 +986,53 @@ priv fn tui_on_event(mut st: Tui, ev: terminal.Event, s: terminal.Screen) {
             if code == 117u32 || code == 85u32 || code == 21u32 {
                 st.input = ""
                 st.cursor = 0u64
+                st.slash_dismissed = false
+                st.slash_index = 0u64
                 st.dirty = true
                 return
             }
+            if code == 118u32 || code == 86u32 || code == 22u32 {
+                tui_paste_clipboard(mut st)
+                return
+            }
             return
+        }
+        let slashes = tui_slash_matches(st.input.clone(), st.slash_dismissed)
+        if slashes.len() > 0u64 {
+            if code == terminal.KEY_UP {
+                if st.slash_index > 0u64 { st.slash_index -= 1u64 } else { st.slash_index = slashes.len() - 1u64 }
+                st.dirty = true
+                return
+            }
+            if code == terminal.KEY_DOWN {
+                if st.slash_index + 1u64 < slashes.len() { st.slash_index += 1u64 } else { st.slash_index = 0u64 }
+                st.dirty = true
+                return
+            }
+            if code == terminal.KEY_TAB {
+                let sel = if st.slash_index < slashes.len() { st.slash_index } else { 0u64 }
+                let nm = slashes[sel].name.clone()
+                st.input = "/${nm} "
+                st.cursor = st.input.len()
+                st.slash_index = 0u64
+                st.slash_dismissed = false
+                st.dirty = true
+                return
+            }
+            if code == terminal.KEY_ESCAPE {
+                st.slash_dismissed = true
+                st.dirty = true
+                return
+            }
+            if code == terminal.KEY_ENTER || code == 10u32 {
+                let sel = if st.slash_index < slashes.len() { st.slash_index } else { 0u64 }
+                let nm = slashes[sel].name.clone()
+                st.input = "/${nm}"
+                st.cursor = st.input.len()
+                st.submit = true
+                st.slash_dismissed = true
+                return
+            }
         }
         if code == terminal.KEY_ENTER || code == 10u32 {
             st.submit = true
@@ -303,6 +1045,11 @@ priv fn tui_on_event(mut st: Tui, ev: terminal.Event, s: terminal.Screen) {
                 let tail = st.input[st.cursor..st.input.len()].clone()
                 st.input = "${head}${tail}"
                 st.cursor = p
+                st.slash_dismissed = false
+                st.slash_index = 0u64
+                st.dirty = true
+            } else if st.input.len() == 0u64 && st.attachments.len() > 0u64 {
+                let _ = try { std.Vec.pop(mut st.attachments)?; true } catch { _ => false }
                 st.dirty = true
             }
             return
@@ -363,9 +1110,23 @@ priv fn tui_on_event(mut st: Tui, ev: terminal.Event, s: terminal.Screen) {
     if ev is terminal.Event.Paste { span } {
         let off = span.off.to_u64()
         let sl = span.len.to_u64()
+        if sl == 0u64 {
+            tui_paste_clipboard(mut st)
+            return
+        }
         let rx = s.rx.view_of()
         if off + sl <= rx.len() {
             let txt = std.text.from_utf8_lossy(rx[off..off + sl])
+            let trimmed = std.text.trim(txt.clone())
+            if trimmed.len() > 0u64 && !trimmed.contains("\n") && (trimmed.starts_with("/") || trimmed.starts_with("~/")) {
+                let p = tui_expand_path(trimmed.clone())
+                let sz = try { std.sys.Fs.stat(p.clone())?.len } catch { _ => TUI_NONE }
+                if sz != TUI_NONE {
+                    if image_mime(p.clone()).len() > 0u64 { tui_add_attachment(mut st, p.clone(), 0u64) }
+                    else { tui_add_attachment(mut st, p.clone(), 1u64) }
+                    return
+                }
+            }
             tui_insert_text(mut st, txt)
         }
         return
@@ -378,7 +1139,7 @@ priv fn tui_on_event(mut st: Tui, ev: terminal.Event, s: terminal.Screen) {
 
 // --- main entry ------------------------------------------------------------
 
-pub fn tui_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
+pub fn tui_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
     let h = terminal.Host.open_options(terminal.HostOptions { mouse: false, kitty: false, probes: true, inline: 0u16 })
     if !h.is_tty() {
         let _ = terminal.Host.close(move h)
@@ -391,15 +1152,19 @@ pub fn tui_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 need
     let s = terminal.Screen.from_caps(caps, ui.tokens.Theme.Dark, cols, rows)
     let st = Tui {}
     st.sid = sid.clone()
+    st.spath = spath.clone()
     st.model = cfg.model.clone()
-    tui_render(mut s, mut h, st)
+    st.ctx_total = tui_fetch_ctx_total(cfg.clone())
+    let cur_cfg = cfg.clone()
+    tui_render(mut s, mut h, mut st)
+    st.dirty = false
     let running = true
     while running {
         let buf: [u8; 256] = [0; 256]
-        let n = h.read(0u64, mut buf)
+        let deadline = terminal.Screen.wait_deadline(s, std.perf.now_ns() + 50000000u64)
+        let n = h.read(deadline, mut buf)
         if n < 0i64 { running = false; break }
-        if n == 0i64 { continue }
-        let k = n.to_u64()
+        let k = if n > 0i64 { n.to_u64() } else { 0u64 }
         terminal.Screen.keys_from_host(mut s, h)
         let more = true
         while more {
@@ -411,50 +1176,108 @@ pub fn tui_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 need
             }
         }
         if st.quit { running = false; break }
+        if st.dirty {
+            st.dirty = false
+            tui_render(mut s, mut h, mut st)
+        }
         if st.submit {
             st.submit = false
             let text = std.text.trim(st.input.clone())
             if text.len() > 0u64 && !st.busy {
                 st.input = ""
                 st.cursor = 0u64
-                st.items.push(TuiItem { kind: 0u64, text: text.clone() })
-                st.scroll = 0u64
-                st.busy = true
-                st.abort = false
-                st.cur_asst = TUI_NONE
-                st.cur_tool = TUI_NONE
-                st.dirty = true
-                tui_render(mut s, mut h, st)
-                let out = try {
-                    run_agent_ex_sink(cfg.clone(), text.clone(), max_turns, 0u64, spath.clone(), |kind: str, data: str| -> bool {
-                        tui_on_agent_event(mut st, kind, data)
-                        let pb: [u8; 64] = [0; 64]
-                        let got = h.read(std.perf.now_ns(), mut pb)
-                        if got > 0i64 {
-                            let j = 0u64
-                            while j < got.to_u64() {
-                                if pb[j] == 3u8 { st.abort = true }
-                                j += 1u64
+                st.slash_dismissed = false
+                st.slash_index = 0u64
+                let handled = if text.byte(0u64) == 47u8 { tui_try_slash(mut st, text.clone(), mut cur_cfg) } else { false }
+                if handled {
+                    st.dirty = true
+                    tui_render(mut s, mut h, mut st)
+                } else {
+                    let prompt_text = text.clone()
+                    let shown_text = text.clone()
+                    let image_blocks = ""
+                    let ai = 0u64
+                    let fi = 0u64
+                    for a in st.attachments {
+                        if a.kind == 0u64 {
+                            ai += 1u64
+                            let blk = image_data_block(a.path.clone())
+                            if blk.len() > 0u64 {
+                                if image_blocks.len() > 0u64 { std.text.push(mut image_blocks, ",") }
+                                std.text.push(mut image_blocks, blk.clone())
                             }
+                            std.text.push(mut shown_text, " [图片 ${std.text.show(ai)}: ${a.name}]")
+                        } else {
+                            fi += 1u64
+                            let content = try { std.sys.Fs.read_text(a.path.clone())? } catch { _ => "" }
+                            let clipped = clip_middle(content.clone(), 120000u64)
+                            std.text.push(mut prompt_text, "\n\n[文件：${a.path}]\n")
+                            std.text.push(mut prompt_text, clipped.clone())
+                            std.text.push(mut prompt_text, "\n")
+                            std.text.push(mut shown_text, " [文件 ${std.text.show(fi)}: ${a.name}]")
                         }
-                        let now = std.perf.now_ns()
-                        if st.dirty && (kind != "text.delta" || now - st.last_draw_ns > 33000000u64) {
-                            st.last_draw_ns = now
-                            st.dirty = false
-                            tui_render(mut s, mut h, st)
-                        }
-                        !st.abort
-                    })?
-                } catch { _ => "error: transport" }
-                if st.abort {
-                    st.items.push(TuiItem { kind: 3u64, text: "(aborted)" })
-                } else if out.starts_with("error: ") {
-                    st.items.push(TuiItem { kind: 4u64, text: out.clone() })
+                    }
+                    std.Vec.clear(mut st.attachments)
+                    let spath_now = st.spath.clone()
+                    st.items.push(TuiItem { kind: 0u64, text: shown_text.clone() })
+                    st.scroll = 0u64
+                    st.busy = true
+                    st.abort = false
+                    st.cur_asst = TUI_NONE
+                    st.cur_tool = TUI_NONE
+                    st.turn_start_ns = std.perf.now_ns()
+                    st.shown_sec = 0u64
+                    st.thinking_ns = 0u64
+                    st.thinking_chars = 0u64
+                    st.thinking_tokens = 0u64
+                    st.tools_running = 0u64
+                    st.hit_max_turns = false
+                    st.dirty = true
+                    tui_render(mut s, mut h, mut st)
+                    let out = try {
+                        run_agent_ex_sink_att(cur_cfg.clone(), prompt_text.clone(), image_blocks.clone(), max_turns, 0u64, spath_now.clone(), |kind: str, data: str| -> bool {
+                            tui_on_agent_event(mut st, kind, data)
+                            let pb: [u8; 64] = [0; 64]
+                            let got = h.read(std.perf.now_ns(), mut pb)
+                            if got > 0i64 {
+                                let j = 0u64
+                                while j < got.to_u64() {
+                                    if pb[j] == 3u8 { st.abort = true }
+                                    j += 1u64
+                                }
+                            }
+                            let now = std.perf.now_ns()
+                            if st.busy && st.turn_start_ns > 0u64 {
+                                // Record thinking duration since the turn (or step) started.
+                                if st.thinking_chars > 0u64 && st.thinking_ns == 0u64 && st.cur_asst == TUI_NONE {
+                                    st.thinking_ns = now
+                                }
+                            }
+                            let stream_due = st.dirty && (kind == "thinking.delta" || kind == "text.delta") && now - st.last_draw_ns > 33000000u64
+                            let tick_due = st.dirty && kind == "tick"
+                            if stream_due || tick_due || (st.dirty && kind != "tick" && kind != "thinking.delta" && kind != "text.delta") {
+                                st.last_draw_ns = now
+                                st.dirty = false
+                                tui_render(mut s, mut h, mut st)
+                            }
+                            !st.abort
+                        })?
+                    } catch { _ => "error: transport" }
+                    if st.abort {
+                        st.items.push(TuiItem { kind: 3u64, text: "(aborted)" })
+                    } else if out.starts_with("error: ") {
+                        st.items.push(TuiItem { kind: 4u64, text: out.clone() })
+                    } else if max_turns > 0u64 && st.turns >= max_turns {
+                        st.hit_max_turns = true
+                    }
+                    if st.hit_max_turns && !st.abort {
+                        st.items.push(TuiItem { kind: 3u64, text: "(达到最大轮数 ${std.text.show(max_turns)}，输入继续或 --max-turns N 重跑)" })
+                    }
+                    st.busy = false
+                    st.abort = false
+                    st.dirty = true
+                    tui_render(mut s, mut h, mut st)
                 }
-                st.busy = false
-                st.abort = false
-                st.dirty = true
-                tui_render(mut s, mut h, st)
             }
         }
     }
