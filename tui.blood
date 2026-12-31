@@ -81,6 +81,7 @@ priv struct Tui {
     spath: str = ""
     session_name: str = ""
     autocompact_pct: u64 = 0u64
+    thinking_level: str = ""
     resume_ids: Vec<str> = []
     ctrl_c_pending: bool = false
     last_ctrl_c_ns: u64 = 0u64
@@ -939,6 +940,7 @@ priv fn tui_commands() -> Vec<TuiCmd> {
     let v: Vec<TuiCmd> = []
     v.push(TuiCmd { name: "help", hint: "", desc: "列出可用命令" })
     v.push(TuiCmd { name: "model", hint: "[provider/model]", desc: "查看或切换模型" })
+    v.push(TuiCmd { name: "thinking", hint: "[level]", desc: "设置思考强度（none/low/medium/high/max）" })
     v.push(TuiCmd { name: "image", hint: "<路径>", desc: "附加图片" })
     v.push(TuiCmd { name: "file", hint: "<路径>", desc: "附加文件" })
     v.push(TuiCmd { name: "new", hint: "", desc: "开始新会话" })
@@ -1228,7 +1230,7 @@ priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs 
         return true
     }
     if name == "help" {
-        tui_note(mut st, "命令：/help · /model [provider/model] · /image <路径> · /file <路径> · /new · /resume [ID] · /compact [说明] · /autocompact [1-99|off] · /tree [序号] · /fork [序号] · /name <名称> · /clear · /stats · /quit（Tab 补全，Enter 执行，Esc 关闭）")
+        tui_note(mut st, "命令：/help · /model [provider/model] · /thinking [level] · /image <路径> · /file <路径> · /new · /resume [ID] · /compact [说明] · /autocompact [1-99|off] · /tree [序号] · /fork [序号] · /name <名称> · /clear · /stats · /quit（Tab 补全，Enter 执行，Esc 关闭）")
         return true
     }
     if name == "model" {
@@ -1242,6 +1244,24 @@ priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs 
             st.ctx_known = false
             tui_note(mut st, "模型已切换：${args}")
         }
+        return true
+    }
+    if name == "thinking" {
+        let arg = std.text.ascii_lower_str(args.clone())
+        let cur = if cfg.reasoning_effort.len() > 0u64 { cfg.reasoning_effort.clone() } else { env_or("KIWI_REASONING_EFFORT", "") }
+        if arg.len() == 0u64 {
+            let shown = if cur.len() > 0u64 { cur.clone() } else { "未设置" }
+            tui_note(mut st, "当前思考强度：${shown}（用法：/thinking <none|low|medium|high|max>）")
+            return true
+        }
+        let lvl = if arg == "off" { "none".clone() } else { arg.clone() }
+        if lvl != "none" && lvl != "low" && lvl != "medium" && lvl != "high" && lvl != "max" {
+            tui_note(mut st, "用法：/thinking <none|low|medium|high|max>")
+            return true
+        }
+        cfg.reasoning_effort = lvl.clone()
+        st.thinking_level = lvl.clone()
+        tui_note(mut st, "思考强度已设为：${lvl}")
         return true
     }
     if name == "image" {
@@ -1469,7 +1489,8 @@ priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs 
         let ctxs = if st.ctx_total > 0u64 { "${std.text.show(st.ctx_used)}/${std.text.show(st.ctx_total)}" } else { "-" }
         let name_line = if st.session_name.len() > 0u64 { "\n名称 ${st.session_name}" } else { "" }
         let ac = if st.autocompact_pct > 0u64 { "${std.text.show(st.autocompact_pct)}%" } else { "关闭" }
-        tui_note(mut st, "会话 ${st.sid}${name_line}\n模型 ${st.model}\n轮数 ${std.text.show(st.turns)} · 输出词元 ${std.text.show(st.tokens)} · 上下文 ${ctxs} · 自动压缩 ${ac}")
+        let th = if st.thinking_level.len() > 0u64 { st.thinking_level.clone() } else { "未设置".clone() }
+        tui_note(mut st, "会话 ${st.sid}${name_line}\n模型 ${st.model} · 思考强度 ${th}\n轮数 ${std.text.show(st.turns)} · 输出词元 ${std.text.show(st.tokens)} · 上下文 ${ctxs} · 自动压缩 ${ac}")
         return true
     }
     if name == "quit" {
@@ -1692,6 +1713,7 @@ pub fn tui_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 need
     st.model = cfg.model.clone()
     st.ctx_total = tui_fetch_ctx_total(cfg.clone())
     st.autocompact_pct = tui_autocompact_load()
+    st.thinking_level = if cfg.reasoning_effort.len() > 0u64 { cfg.reasoning_effort.clone() } else { env_or("KIWI_REASONING_EFFORT", "") }
     if st.spath.len() > 0u64 {
         st.session_name = session_name_get(session_dir(), st.sid.clone())
         tui_load_history(mut st, st.spath.clone())

@@ -447,9 +447,10 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
     if (JS_IsException(val)) {
         JSValue exc = JS_GetException(h->ctx);
         const char *msg = JS_ToCString(h->ctx, exc);
+        const char *emsg = h->timed_out ? "timed out" : (msg ? msg : "error");
         QjsHost tmp = {0};
         out_append(&tmp, "{\"ok\":false,\"error\":", 21);
-        json_escape(&tmp, msg ? msg : "error", msg ? strlen(msg) : 5);
+        json_escape(&tmp, emsg, strlen(emsg));
         append_calls(&tmp, h);
         out_append(&tmp, "}", 1);
         call_global0(h, "__store_discard");
@@ -467,7 +468,7 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
     while ((rc = JS_ExecutePendingJob(h->rt, &jobctx)) > 0) { }
     if (h->timed_out) {
         QjsHost tmp = {0};
-        out_append(&tmp, "{\"ok\":false,\"error\":\"timed out\"", 29);
+        out_append(&tmp, "{\"ok\":false,\"error\":\"timed out\"", 31);
         append_calls(&tmp, h);
         out_append(&tmp, "}", 1);
         call_global0(h, "__store_discard");

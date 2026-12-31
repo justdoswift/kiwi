@@ -80,11 +80,11 @@ pub fn eval_js(h: QjsHandle, code: str, timeout_ms: u32) -> str needs { Qjs } fa
 }
 
 pub fn version_text() -> str {
-    "kiwi 0.0.10"
+    "kiwi 0.0.11"
 }
 
 pub fn help_text() -> str {
-    let s = "kiwi 0.0.10 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
+    let s = "kiwi 0.0.11 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
     std.text.push(mut s, "Usage:\n")
     std.text.push(mut s, "  kiwi agent [--session <id>] [--resume <id>] [--max-turns N] <prompt> [max_turns]\n")
     std.text.push(mut s, "  kiwi chat <prompt>\n")
@@ -397,6 +397,15 @@ test "eval simple js" {
         defer Qjs.qjs_free(h)
         let r = eval_js(h, "text(\"hello \" + (1 + 2));", 5000)?
         assert r.contains("hello 3")
+    }
+}
+
+test "eval js timeout reports timed out" {
+    provide { Qjs } {
+        let h = Qjs.qjs_new(64 * 1024 * 1024, 512 * 1024) ?? return
+        defer Qjs.qjs_free(h)
+        let r = eval_js(h, "while (true) {}", 200)?
+        assert r.contains("timed out")
     }
 }
 

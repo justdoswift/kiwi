@@ -210,10 +210,14 @@ priv fn llm_stream_worker(cfg: LlmConfig, body: str, sink: std.sync.Sink<str>) -
 
 priv fn llm_stream_core(cfg: LlmConfig, body: str, sink: std.sync.Sink<str>) -> LlmReply needs { http.Client } fails { http.ClientError, http.InvalidHeader, http.BadReply } {
     let url = "${cfg.base_url}/chat/completions"
+    let vt = version_text()
+    let vnum = if vt.len() > 5u64 { vt[5u64..vt.len()].clone() } else { vt.clone() }
+    let ua = "kiwi/${vnum} (blood)"
     let req = http.ClientRequest.post(url)
         .with_json_body(body)
         .with_header("Authorization", "Bearer ${cfg.api_key}")?
         .with_header("Accept", "text/event-stream")?
+        .with_header("User-Agent", ua)?
         .with_timeout(http.ClientTimeout.streaming())
         .with_max_response_bytes(64u64 * 1024u64 * 1024u64)
     let t0 = std.perf.now_ns()

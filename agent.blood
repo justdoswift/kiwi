@@ -339,7 +339,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     }
     let tools_json = if is_sub { "[${codemode_tool_json()}]" } else { tools_json_for(depth) }
     let argv = std.text.join(std.os.args(), " ")
-    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.10\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
+    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.11\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
     let msgs: Vec<str> = []
     let resumed_n = 0u64
     if session_path.len() > 0u64 {
@@ -524,7 +524,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
             if !on_event("tool.start", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"args\":${json_escape(clip_middle(tc.arguments.clone(), 4000u64))}") { error_msg = "aborted"; break }
             let t_tool = std.perf.now_ns()
             let out = if tc.name == "codemode" {
-                eval_js(h, code, 600000u32)?
+                eval_js(h, code, 150000u32)?
             } else if tc.name == "subagent" {
                 let sprompt = arg_str(tc.arguments.clone(), "prompt") ?? ""
                 let smax = arg_u64(tc.arguments.clone(), "max_turns") ?? 0u64
