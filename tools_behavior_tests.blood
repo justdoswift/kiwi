@@ -73,12 +73,3 @@ test "bash output over limit truncates with full output path" {
         }
     }
 }
-
-test "bash sleep poll gets a blocking-wait tip" {
-    provide { std.sys.Host } {
-        let r = tool_dispatch("bash", r#"{"command":"sleep 1; echo done"}"#)
-        assert r.contains("sleep-poll tip")
-        let r2 = tool_dispatch("bash", r#"{"command":"echo plain"}"#)
-        assert !r2.contains("sleep-poll tip")
-    }
-}

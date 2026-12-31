@@ -19,8 +19,6 @@ pub fn finish_check_guidance() -> str {
 - Verify with the requested runner and format, not a proxy. For transformations, test invariants and negative cases: unrelated or benign inputs must stay unchanged (byte-for-byte when preservation is required), and edge or boundary cases must match the specification.
 - Do not rely on a single example when multiple interpretations produce the same result on it; resolve ambiguity from model/training code, schemas, documentation, or multiple representative samples.
 - For transcription or extraction from images or ambiguous text, cross-check ambiguous characters and fields with a second independent view or a programmatic check before finalizing.
-- For every "must not contain / must not leak / must not change" clause, run a concrete check on the final emitted artifacts themselves (grep the output directory for each forbidden string, path, or name) instead of assuming the code path you fixed covers every artifact.
-- When a computed value violates a stated limit, apply the limit to the adjustable quantity the data or task describes (cap it) and re-check the numbers, rather than declaring the case impossible.
 - If a check fails, fix the deliverable and re-check once; do not report success based only on your earlier reasoning."##
 }
 
@@ -57,7 +55,6 @@ pub fn resource_guidance() -> str {
 pub fn batching_guidance() -> str {
     r##"## Batching independent checks
 
-- Before writing a codemode script, list every independent fact you need next (files to read, searches, greps, listings, status checks) and fetch them all in that one script. A turn whose script makes a single trivial probe (one ls, one read, one grep) when more independent probes are already known wastes a full round trip; only fall back to one probe per turn when the next step truly depends on the previous result.
 - Combine independent read-only checks (multiple file reads, searches, status checks or independent commands) into one codemode script instead of one tiny tool call per model reply. Keep dependent steps in the same awaited script so the next reply sees all results together; never hide failures or skip verification to save a round trip.
 - For predictable browser flows, snapshot first, act on the @refs returned, and keep predictable follow-up ego_browser rounds to as few as possible; stop when the result proves success instead of extra confirmation rounds.
 - For browser inspection prefer compact snapshot/read/eval JSON/text over screenshots or PNG reads; screenshot only when canvas/visual layout is the thing being checked."##
