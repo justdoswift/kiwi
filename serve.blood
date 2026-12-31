@@ -129,7 +129,7 @@ fn repo_name_of(cwd: str) -> str needs { std.sys.Fs } {
 }
 
 /// Handles one request line and returns one response line (without newline).
-fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, LlmPump } {
     let bytes = std.bytes.of_str(line.clone())
     let c = std.json.Cursor.new(bytes)
     let id = try { c.opt_u64("id")? ?? 0u64 } catch { _ => 0u64 }
@@ -183,7 +183,7 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
         if !valid_session_id(sid.clone()) { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"bad session id\"}" }
         let prompt = try { c.opt_str("prompt")? ?? "" } catch { _ => "" }
         if prompt.len() == 0u64 { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"empty prompt\"}" }
-        let max_turns = try { c.opt_u64("max_turns")? ?? 12u64 } catch { _ => 12u64 }
+        let max_turns = try { c.opt_u64("max_turns")? ?? 0u64 } catch { _ => 0u64 }
         let req_model = try { c.opt_str("model")? ?? "" } catch { _ => "" }
         let dir = session_dir()
         serve_ensure_dir(dir.clone())
@@ -201,7 +201,7 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
 }
 
 /// serve --stdio: stdin carries requests (one JSON object per line), stdout carries events and responses.
-pub fn serve_main() -> u8 needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+pub fn serve_main() -> u8 needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, LlmPump } {
     serve_write("{\"type\":\"ready\",\"version\":\"0.0.4\"}")
     let pending = ""
     let running = true

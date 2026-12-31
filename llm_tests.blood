@@ -8,7 +8,7 @@ priv fn sse_line(data: str) -> str {
 }
 
 test "chat_stream parses sse deltas and tool_calls" {
-    provide { http.Client.Stub(http.ClientStubConfig.empty().with_chunk_size(16u64)) } {
+    provide { std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty().with_chunk_size(16u64)), LlmPumpLive } {
         let body = ""
         std.text.push(mut body, sse_line(r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"hel"}}]}"#))
         std.text.push(mut body, sse_line(r#"{"choices":[{"index":0,"delta":{"content":"lo"}}]}"#))

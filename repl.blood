@@ -2,7 +2,7 @@ namespace sweetest
 
 /// Interactive REPL: read a line from stdin, run one agent turn with a persistent
 /// session, stream the reply to stdout, repeat until /exit or EOF.
-pub fn repl_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
+pub fn repl_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
     let _ = try { std.sys.Stdio.write_out("${version_text()} - interactive session ${sid}\n")?; true } catch { _ => false }
     let _ = try { std.sys.Stdio.write_out("type /exit or Ctrl-D to quit\n")?; true } catch { _ => false }
     let pending = ""
