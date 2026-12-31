@@ -70,11 +70,11 @@ pub fn eval_js(h: QjsHandle, code: str, timeout_ms: u32) -> str needs { Qjs } fa
 }
 
 pub fn version_text() -> str {
-    "sweetest 0.0.4"
+    "sweetest 0.0.5"
 }
 
 pub fn help_text() -> str {
-    let s = "sweetest 0.0.4 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
+    let s = "sweetest 0.0.5 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
     std.text.push(mut s, "Usage:\n")
     std.text.push(mut s, "  sweetest agent [--session <id>] [--resume <id>] [--max-turns N] <prompt> [max_turns]\n")
     std.text.push(mut s, "  sweetest chat <prompt>\n")
