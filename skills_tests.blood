@@ -34,6 +34,34 @@ test "skills metadata is loaded but body stays on disk" {
     }
 }
 
+test "symlinked skill directories are discovered" {
+    provide { std.sys.Host } {
+        provide { std.sys.Env.Test } {
+            let t = std.test.TempDir.with_prefix("kiwi-skills-link")?
+            defer std.test.TempDir.close_quiet(move t)
+            let root = std.test.TempDir.path(t)
+            let real = "${root}/real/bosskill"
+            let _ = std.sys.Fs.make_dir_all(real.clone())?
+            let md = "---\nname: bosskill\ndescription: Linked skill.\n---\n\nBODY LINK\n"
+            let _ = std.sys.Fs.write("${real}/SKILL.md", std.bytes.of_str(md))?
+            let links = "${root}/links"
+            let _ = std.sys.Fs.make_dir_all(links.clone())?
+            let c = std.sys.command("/bin/ln")
+            std.sys.arg(mut c, "-s".clone())
+            std.sys.arg(mut c, real.clone())
+            std.sys.arg(mut c, "${links}/bosskill".clone())
+            let o = try { std.sys.Process.run_status(c)? } catch { _ => assert false }
+            std.sys.Env.TestControl.set("KIWI_SKILLS_DIR", links.clone())
+            let infos = list_skills(root.clone())
+            assert infos.len() == 1u64
+            assert infos[0].name == "bosskill"
+            assert skills_metadata(root.clone()).contains("bosskill")
+            let exp = expand_skill_command(root.clone(), "/skill:bosskill hello")
+            if exp is .Some(v) { assert v.contains("BODY LINK"); assert v.contains("hello") } else { assert false }
+        }
+    }
+}
+
 test "no skill dir yields empty metadata" {
     provide { std.sys.Host } {
         provide { std.sys.Env.Test } {

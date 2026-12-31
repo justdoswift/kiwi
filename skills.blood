@@ -126,8 +126,9 @@ priv fn scan_skill_root(dir: str, depth: u64, mut out: Vec<SkillInfo>, mut seen:
     if depth > 4u64 { return }
     let entries = try { std.sys.Fs.list(dir.clone())? } catch { _ => { let e: Vec<std.sys.DirEntry> = []; e } }
     for e in entries {
-        if !(e.kind is .Dir) { continue }
         let sub = "${dir}/${e.name}"
+        let is_dir = e.kind is .Dir || e.kind is .Symlink
+        if !is_dir { continue }
         let path = "${sub}/SKILL.md"
         let text = try { std.sys.Fs.read_text(path.clone())? } catch { _ => "" }
         if text.len() == 0u64 {
