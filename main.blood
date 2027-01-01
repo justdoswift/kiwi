@@ -24,26 +24,33 @@ pub fn exe_path() -> str needs { Qjs } {
 }
 
 fn json_escape(s: str) -> str {
-    let b = std.bytes.Bytes.new()
+    let n = s.len()
+    let b = std.bytes.Bytes.with_capacity(n + 16u64)
     b.push_byte(34u8)
-    for i in 0..s.len() {
+    let run = 0u64
+    let i = 0u64
+    while i < n {
         let c = s.byte(i)
-        if c == 34u8 {
-            b.push_str("\\\"")
-        } else if c == 92u8 {
-            b.push_str("\\\\")
-        } else if c == 10u8 {
-            b.push_str("\\n")
-        } else if c == 13u8 {
-            b.push_str("\\r")
-        } else if c == 9u8 {
-            b.push_str("\\t")
-        } else if c < 32u8 {
-            b.push_str(" ")
-        } else {
-            b.push_byte(c)
+        if c == 34u8 || c == 92u8 || c < 32u8 {
+            if i > run { b.push_str(s[run..i]) }
+            if c == 34u8 {
+                b.push_str("\\\"")
+            } else if c == 92u8 {
+                b.push_str("\\\\")
+            } else if c == 10u8 {
+                b.push_str("\\n")
+            } else if c == 13u8 {
+                b.push_str("\\r")
+            } else if c == 9u8 {
+                b.push_str("\\t")
+            } else {
+                b.push_str(" ")
+            }
+            run = i + 1u64
         }
+        i += 1u64
     }
+    if n > run { b.push_str(s[run..n]) }
     b.push_byte(34u8)
     b.to_str() ?? "\"\""
 }
