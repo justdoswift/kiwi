@@ -352,8 +352,8 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
         let dir = session_dir()
         let apath = if dir.len() > 0u64 { "${dir}.autocompact" } else { "" }
         let raw_auto = if apath.len() > 0u64 { try { std.sys.Fs.read_text(apath.clone())? } catch { _ => "" } } else { "" }
-        // Default 70% when never configured; an explicit 0/off stays off.
-        let cur = if std.text.trim(raw_auto.clone()).len() == 0u64 { 70u64 } else { std.num.parse_u64(std.text.trim(raw_auto.clone())) ?? 0u64 }
+        // Default 50% when never configured; an explicit 0/off stays off.
+        let cur = if std.text.trim(raw_auto.clone()).len() == 0u64 { 50u64 } else { std.num.parse_u64(std.text.trim(raw_auto.clone())) ?? 0u64 }
         if method == "autocompact.get" {
             return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"pct\":${std.text.show(cur)}}}"
         }

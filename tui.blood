@@ -1089,9 +1089,9 @@ priv fn tui_autocompact_path() -> str needs { std.sys.Env } {
 
 priv fn tui_autocompact_load() -> u64 needs { std.sys.Fs, std.sys.Env } {
     let p = tui_autocompact_path()
-    if p.len() == 0u64 { return 70u64 }
-    let t = try { std.sys.Fs.read_text(p)? } catch { _ => return 70u64 }
-    if std.text.trim(t.clone()).len() == 0u64 { return 70u64 }
+    if p.len() == 0u64 { return 50u64 }
+    let t = try { std.sys.Fs.read_text(p)? } catch { _ => return 50u64 }
+    if std.text.trim(t.clone()).len() == 0u64 { return 50u64 }
     let n = std.num.parse_u64(std.text.trim(t)) ?? 0u64
     if n > 99u64 { return 0u64 }
     n
