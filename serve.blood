@@ -425,8 +425,13 @@ pub fn serve_main() -> u8 needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, 
     // its last big session (macOS malloc does not return freed large blocks).
     // Exit after 60s without requests; the client respawns on the next call.
     let idle_ms = std.num.parse_i64(env_or("KIWI_SERVE_IDLE_MS", "60000")) ?? 60000i64
+    // After a session.send run finishes, exit quickly once idle: a turn with a
+    // large history leaves ~100MB of freed large blocks cached by malloc, and
+    // the client respawns on the next request (session state lives on disk).
+    let after_send = false
     while running {
-        let raw = if idle_ms > 0i64 { serve_readline(idle_ms.to_i32()) } else { serve_readline(-1) }
+        let cur_idle = if after_send && idle_ms > 0i64 { 2000i64 } else { idle_ms }
+        let raw = if cur_idle > 0i64 { serve_readline(cur_idle.to_i32()) } else { serve_readline(-1) }
         if raw.len() == 0u64 { break }
         let t = std.text.trim(raw.clone())
         if t.len() > 0u64 {
@@ -439,6 +444,7 @@ pub fn serve_main() -> u8 needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, 
             let resp = handle_request(t.clone())
             trace_emit(mut tr, "serve_response", "\"id\":${std.text.show(rid)},\"method\":${json_escape(rmeth.clone())},\"duration_ms\":${std.text.show((std.perf.now_ns() - rs) / 1000000u64)},\"resp_chars\":${std.text.show(resp.len())}")
             serve_write(resp)
+            if rmeth == "session.send" { after_send = true }
             // Give freed large buffers back to the OS so an idle process does
             // not keep the peak of a 16MB-image session resident.
             let _ = Qjs.blood_release_memory()

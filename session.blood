@@ -15,13 +15,38 @@ pub fn session_path(dir: str, id: str) -> str {
     "${dir}/${id}.jsonl"
 }
 
-/// Loads one message JSON object per line (blank lines skipped).
+/// Loads one message JSON object per line (blank lines skipped). Streams the
+/// file in 64KB chunks so a 20MB image-laden session is not held twice (file
+/// text + parsed lines) in memory.
 pub fn session_load(path: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
-    let text = try { std.sys.Fs.read_text(path.clone())? } catch { _ => return out }
-    for line in std.text.lines(text) {
-        let l = std.text.trim(line.clone())
-        if l.len() > 0u64 { out.push(l) }
+    let fd = try { std.sys.Fs.open(path.clone(), std.sys.OpenHow.Read)? } catch { _ => return out }
+    defer std.sys.Fs.close_quiet(move fd)
+    let buf = std.bytes.Bytes.with_capacity(65536u64)
+    let line = std.bytes.Bytes.with_capacity(65536u64)
+    while true {
+        buf.clear()
+        let n = try { std.sys.Fs.read_some(fd, mut buf)? } catch { _ => 0u64 }
+        if n == 0u64 { break }
+        let bytes = buf.view_of()
+        let i = 0u64
+        while i < n {
+            let b = bytes[i]
+            i += 1u64
+            if b == 10u8 {
+                if line.len() > 0u64 {
+                    let l = std.text.trim(line.to_str() ?? "")
+                    if l.len() > 0u64 { out.push(l.clone()) }
+                }
+                line.clear()
+            } else if b != 13u8 {
+                line.push_byte(b)
+            }
+        }
+    }
+    if line.len() > 0u64 {
+        let l = std.text.trim(line.to_str() ?? "")
+        if l.len() > 0u64 { out.push(l.clone()) }
     }
     out
 }

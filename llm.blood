@@ -140,7 +140,7 @@ pub layer LlmPumpLive: LlmPump needs { http.Client, std.tasks.Tasks } {
         let dropped = false
         scope {
             let t = fork {
-                llm_stream_worker(cfg.clone(), body.clone(), sink)
+                llm_stream_worker(cfg.clone(), body, sink)
             }
             let running = true
             while running {
