@@ -124,6 +124,7 @@ extern int32_t blood_tool_call(const char *name, size_t name_len,
 typedef struct {
     char *name;
     char *args;
+    char *out;
     int64_t ms;
     int ok;
     size_t out_len;
@@ -183,11 +184,11 @@ static JSValue js_text(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
 }
 
 static void calls_reset(QjsHost *h) {
-    for (size_t i = 0; i < h->ncalls; i++) { free(h->calls[i].name); free(h->calls[i].args); }
+    for (size_t i = 0; i < h->ncalls; i++) { free(h->calls[i].name); free(h->calls[i].args); free(h->calls[i].out); }
     h->ncalls = 0;
 }
 
-static void calls_push(QjsHost *h, const char *name, const char *args, int64_t ms, int ok, size_t out_len) {
+static void calls_push(QjsHost *h, const char *name, const char *args, int64_t ms, int ok, size_t out_len, const char *out, size_t out_n) {
     if (h->ncalls == h->calls_cap) {
         size_t ncap = h->calls_cap ? h->calls_cap * 2 : 16;
         CallRec *p = (CallRec *)realloc(h->calls, ncap * sizeof(CallRec));
@@ -197,6 +198,12 @@ static void calls_push(QjsHost *h, const char *name, const char *args, int64_t m
     CallRec *c = &h->calls[h->ncalls++];
     c->name = strdup(name ? name : "");
     c->args = strdup(args ? args : "");
+    // Keep a short snippet of the tool result so the harness can report
+    // structured details (e.g. background job pid/state) to the client.
+    size_t sn = (out && out_n < 600) ? out_n : (out ? 600 : 0);
+    while (sn > 0 && ((unsigned char)out[sn - 1] & 0xC0) == 0x80) sn--;
+    c->out = (char *)malloc(sn + 1);
+    if (c->out) { memcpy(c->out, out ? out : "", sn); c->out[sn] = 0; } else { c->out = strdup(""); }
     c->ms = ms; c->ok = ok; c->out_len = out_len;
 }
 
@@ -224,7 +231,7 @@ static JSValue js_call_tool(JSContext *ctx, JSValueConst this_val, int argc, JSV
     if (h->deadline_ms > 0) h->deadline_ms += ms;
     int ok = 1;
     if (n >= 0 && strstr(buf, "\"is_error\":true") != NULL) ok = 0;
-    calls_push(h, name, args, ms, ok, n >= 0 ? (size_t)n : 0);
+    calls_push(h, name, args, ms, ok, n >= 0 ? (size_t)n : 0, buf, n >= 0 ? (size_t)n : 0);
     JS_FreeCString(ctx, name);
     JS_FreeCString(ctx, args);
     if (n < 0) { return JS_ThrowInternalError(ctx, "tool bridge failed"); }
@@ -324,6 +331,8 @@ static void append_calls(QjsHost *dst, QjsHost *h) {
                  (long long)c->ms, c->ok ? "true" : "false", c->out_len);
         out_append(dst, tmp, strlen(tmp));
         json_escape(dst, c->args, strlen(c->args));
+        out_append(dst, ",\"out\":", 7);
+        json_escape(dst, c->out ? c->out : "", c->out ? strlen(c->out) : 0);
         out_append(dst, "}", 1);
     }
     out_append(dst, "]", 1);

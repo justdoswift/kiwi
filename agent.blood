@@ -516,6 +516,7 @@ priv struct CallInfo {
     ok: bool = true
     out_len: u64 = 0
     args: str = ""
+    out: str = ""
 }
 
 priv struct EvalInfo {
@@ -541,6 +542,7 @@ priv fn parse_eval(out: str) -> EvalInfo {
                 if el.opt_bool("ok")? is .Some(v) { ci.ok = v }
                 if el.opt_u64("out_len")? is .Some(v) { ci.out_len = v }
                 if el.opt_str("args")? is .Some(v) { ci.args = v }
+                if el.opt_str("out")? is .Some(v) { ci.out = v }
                 info.calls.push(ci)
             }
         }
@@ -757,7 +759,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     }
     let tools_json = if is_sub { "[${codemode_tool_json()}]" } else { tools_json_for(depth) }
     let argv = std.text.join(std.os.args(), " ")
-    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.27\",\"model\":${json_escape(cfg.model)},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
+    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.28\",\"model\":${json_escape(cfg.model)},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
     // History stays on disk: only messages created in this run live in
     // `tail`, and the request body streams the session file directly.
     let resumed_n = if session_path.len() > 0u64 { session_count(session_path.clone()) } else { 0u64 }
@@ -1093,6 +1095,43 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                 let oks = if ci.ok { "true" } else { "false" }
                 let arg_clip = if ci.name == "checklist" { 16000u64 } else { 1000u64 }
                 std.text.push(mut nested_str, "{\"tool\":${json_escape(ci.name.clone())},\"ms\":${std.text.show(ci.ms)},\"ok\":${oks},\"out_len\":${std.text.show(ci.out_len)},\"args\":${json_escape(clip_middle(ci.args.clone(), arg_clip))}}")
+                // Background job events for the client UI (shown like todos).
+                if ci.name == "bash" {
+                    let bg = false
+                    let wp = 0u64
+                    let bg_cmd = ""
+                    let _ac = try {
+                        let ac = std.json.Cursor.new(std.bytes.of_str(ci.args.clone()))
+                        if ac.opt_bool("background")? is .Some(v) { bg = v }
+                        if ac.opt_u64("wait_pid")? is .Some(v) { wp = v }
+                        if ac.opt_str("command")? is .Some(v) { bg_cmd = v }
+                        true
+                    } catch { std.json.Bad { .. } => false }
+                    if bg {
+                        let bpid = 0u64
+                        let blog = ""
+                        let _oc = try {
+                            let oc = std.json.Cursor.new(std.bytes.of_str(ci.out.clone()))
+                            if oc.opt_u64("pid")? is .Some(v) { bpid = v }
+                            if oc.opt_str("log_path")? is .Some(v) { blog = v }
+                            true
+                        } catch { std.json.Bad { .. } => false }
+                        if bpid > 0u64 {
+                            let _ = on_event("background.start", "\"pid\":\"${std.text.show(bpid)}\",\"command\":${json_escape(clip_middle(bg_cmd.clone(), 300u64))},\"log_path\":${json_escape(blog.clone())}")
+                        }
+                    } else if wp > 0u64 {
+                        let wcode = 0u64
+                        let wto = false
+                        let _oc = try {
+                            let oc = std.json.Cursor.new(std.bytes.of_str(ci.out.clone()))
+                            if oc.opt_u64("exit_code")? is .Some(v) { wcode = v }
+                            if oc.opt_bool("timed_out")? is .Some(v) { wto = v }
+                            true
+                        } catch { std.json.Bad { .. } => false }
+                        let wstate = if wto { "running" } else if wcode == 0u64 { "done" } else { "failed" }
+                        let _ = on_event("background.update", "\"pid\":\"${std.text.show(wp)}\",\"state\":\"${wstate}\",\"exit_code\":${std.text.show(wcode)},\"timed_out\":${if wto { "true" } else { "false" }}")
+                    }
+                }
             }
             let oks = if ei.ok { "true" } else { "false" }
             let esc_err = json_escape(clip_middle(ei.error.clone(), 2000u64))
