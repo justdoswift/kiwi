@@ -214,6 +214,9 @@ static JSValue js_call_tool(JSContext *ctx, JSValueConst this_val, int argc, JSV
     int64_t t0 = now_ns();
     int32_t n = blood_tool_call(name, strlen(name), args, strlen(args), buf, 1 << 20);
     int64_t ms = (now_ns() - t0) / 1000000LL;
+    // Time spent waiting on a tool does not count against the JS execution budget:
+    // the interrupt handler only sees JS code, so extend the deadline by the wait.
+    if (h->deadline_ms > 0) h->deadline_ms += ms;
     int ok = 1;
     if (n >= 0 && strstr(buf, "\"is_error\":true") != NULL) ok = 0;
     calls_push(h, name, args, ms, ok, n >= 0 ? (size_t)n : 0);
@@ -303,7 +306,7 @@ static void json_escape(QjsHost *dst, const char *s, size_t n) {
 
 // Appends ,"calls":[{"name":..,"ms":..,"ok":..,"args":..,"out_len":..}] to a JSON builder.
 static void append_calls(QjsHost *dst, QjsHost *h) {
-    if (h->ncalls == 0) { out_append(dst, ",\"calls\":[]", 12); return; }
+    if (h->ncalls == 0) { out_append(dst, ",\"calls\":[]", 11); return; }
     out_append(dst, ",\"calls\":[", 10);
     for (size_t i = 0; i < h->ncalls; i++) {
         CallRec *c = &h->calls[i];
@@ -478,7 +481,7 @@ static void append_syntax_error_json(QjsHost *dst, JSContext *ctx, JSValueConst 
     } else {
         snprintf(composed, sizeof composed, "%s\nNo commands or tools were run. Fix that line and retry.", msg);
     }
-    out_append(dst, "{\"ok\":false,\"error\":", 21);
+    out_append(dst, "{\"ok\":false,\"error\":", 20);
     json_escape(dst, composed, strlen(composed));
     char extra[128];
     snprintf(extra, sizeof extra, ",\"line\":%d,\"column\":%d,\"source\":", user_line, col);
@@ -539,7 +542,7 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
         const char *msg = JS_ToCString(h->ctx, exc);
         const char *emsg = h->timed_out ? "timed out" : (msg ? msg : "error");
         QjsHost tmp = {0};
-        out_append(&tmp, "{\"ok\":false,\"error\":", 21);
+        out_append(&tmp, "{\"ok\":false,\"error\":", 20);
         json_escape(&tmp, emsg, strlen(emsg));
         append_calls(&tmp, h);
         out_append(&tmp, "}", 1);
@@ -574,8 +577,9 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
     if (st == JS_PROMISE_REJECTED) {
         JSValue exc = JS_PromiseResult(h->ctx, val);
         const char *msg = JS_ToCString(h->ctx, exc);
-        out_append(&tmp, "{\"ok\":false,\"error\":", 21);
-        json_escape(&tmp, msg ? msg : "rejected", msg ? strlen(msg) : 8);
+        const char *emsg = h->timed_out ? "timed out" : (msg ? msg : "rejected");
+        out_append(&tmp, "{\"ok\":false,\"error\":", 20);
+        json_escape(&tmp, emsg, strlen(emsg));
         append_calls(&tmp, h);
         out_append(&tmp, "}", 1);
         call_global0(h, "__store_discard");

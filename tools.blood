@@ -114,7 +114,12 @@ priv fn save_full_output(text: str, dir: str, prefix: str) -> str needs { std.sy
 
 priv fn is_search_command(command: str) -> bool {
     let c = command.clone()
-    c.contains("grep -r") || c.contains("rg ") || c.starts_with("rg ") || c.contains("find ") || c.contains("git log -S") || c.contains("git grep") || c.contains("git log -G") || c.starts_with("fd ") || c.starts_with("tree ") || c.starts_with("du ")
+    c.contains("grep -r") || c.contains("rg ") || c.starts_with("rg ") || c.contains("find ") || c.contains("git log -S") || c.contains("git grep") || c.contains("git log -G")
+}
+
+priv fn is_slow_scan_command(command: str) -> bool {
+    let c = command.clone()
+    c.contains("du ") || c.starts_with("du ") || c.contains("ls -R") || c.contains("ls -lR") || c.starts_with("fd ") || c.starts_with("tree ")
 }
 
 priv fn is_network_command(command: str) -> bool {
@@ -156,7 +161,8 @@ pub fn tool_bash(args: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.
         let text = "started background job pid ${pid}; log: ${log_file}; status: ${status_file}"
         return "{\"output\":${json_escape(text)},\"background\":true,\"pid\":${pid},\"log_path\":${json_escape(log_file)},\"status_path\":${json_escape(status_file)},\"running\":true}"
     }
-    let default_ms = if is_search_command(command.clone()) { 10000u64 } else if is_network_command(command.clone()) { 30000u64 } else { 300000u64 }
+    if timeout_arg > 600000u64 { timeout_arg = 600000u64 }
+    let default_ms = if is_slow_scan_command(command.clone()) { 60000u64 } else if is_search_command(command.clone()) { 20000u64 } else if is_network_command(command.clone()) { 30000u64 } else { 300000u64 }
     let timeout_ms = if timeout_arg > 0u64 { timeout_arg } else { default_ms }
     let c = std.sys.command("/bin/sh")
     std.sys.arg(mut c, "-c")
@@ -182,6 +188,8 @@ pub fn tool_bash(args: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.
         let ts = std.text.show(timeout_ms / 1000u64)
         if is_search_command(command.clone()) {
             std.text.push(mut notes, "[search timeout: this search was stopped after ${ts}s instead of waiting the full timeout. Do not simply rerun it with a larger timeout. Use tools.search, narrow the path, exclude node_modules/.git/build/jobs, or limit git history by path/revision range.]")
+        } else if is_slow_scan_command(command.clone()) {
+            std.text.push(mut notes, "[scan timeout: this directory scan was stopped after ${ts}s. Narrow the path, exclude heavy directories, or run it with background: true and check the log/status later.]")
         } else if is_network_command(command.clone()) {
             std.text.push(mut notes, "[network timeout: this download/install command was stopped after ${ts}s. Estimate its speed from what it already fetched and project the total time; if over 10 minutes, switch approach (faster mirror, smaller scope, or skip). Otherwise rerun with an explicit timeout (seconds) or background: true.]")
         } else {
