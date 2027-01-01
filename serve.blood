@@ -130,10 +130,18 @@ fn repo_name_of(cwd: str) -> str needs { std.sys.Fs } {
 
 /// Reads one line from stdin via the shared C line reader (see vendor/qjs_host.c).
 fn serve_readline(timeout_ms: i32) -> str needs { Qjs } {
-    let out = Vec.filled<u8>(65536, 0u8)
-    let n = Qjs.blood_stdin_readline(timeout_ms, mut out.items.slice_mut(0, 65536))
+    let cap = 65536u64
+    let out = Vec.filled<u8>(cap, 0u8)
+    let n = Qjs.blood_stdin_readline(timeout_ms, mut out.items.slice_mut(0, cap))
     if n <= 0 { return "" }
-    std.text.from_utf8_slice(out.view_of()[0..n.to_u64()]) ?? ""
+    let need = n.to_u64()
+    if need + 1u64 > cap {
+        let big = Vec.filled<u8>(need + 1u64, 0u8)
+        let m = Qjs.blood_stdin_readline(0, mut big.items.slice_mut(0, need + 1u64))
+        if m <= 0 { return "" }
+        return std.text.from_utf8_slice(big.view_of()[0..m.to_u64()]) ?? ""
+    }
+    std.text.from_utf8_slice(out.view_of()[0..need]) ?? ""
 }
 
 /// Polls stdin without blocking while an agent run is in flight. A
@@ -395,15 +403,25 @@ pub fn serve_main() -> u8 needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, 
     let vt = version_text()
     let vn = if vt.len() > 5u64 { vt[5u64..vt.len()].clone() } else { vt.clone() }
     serve_write("{\"type\":\"ready\",\"version\":\"${vn}\"}")
+    let tr = trace_open(trace_dir(), "serve")
+    trace_emit(mut tr, "serve_start", "\"version\":${json_escape(vt.clone())}")
     let running = true
     while running {
         let raw = serve_readline(-1)
         if raw.len() == 0u64 { break }
         let t = std.text.trim(raw.clone())
         if t.len() > 0u64 {
+            let trc = std.bytes.of_str(t.clone())
+            let tc = std.json.Cursor.new(trc)
+            let rid = try { tc.opt_u64("id")? ?? 0u64 } catch { _ => 0u64 }
+            let rmeth = try { tc.opt_str("method")? ?? "" } catch { _ => "" }
+            trace_emit(mut tr, "serve_request", "\"id\":${std.text.show(rid)},\"method\":${json_escape(rmeth.clone())},\"chars\":${std.text.show(t.len())}")
+            let rs = std.perf.now_ns()
             let resp = handle_request(t.clone())
+            trace_emit(mut tr, "serve_response", "\"id\":${std.text.show(rid)},\"method\":${json_escape(rmeth.clone())},\"duration_ms\":${std.text.show((std.perf.now_ns() - rs) / 1000000u64)},\"resp_chars\":${std.text.show(resp.len())}")
             serve_write(resp)
         }
     }
+    trace_emit(mut tr, "serve_end", "\"reason\":\"eof\"")
     0
 }

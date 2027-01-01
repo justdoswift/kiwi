@@ -342,7 +342,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     }
     let tools_json = if is_sub { "[${codemode_tool_json()}]" } else { tools_json_for(depth) }
     let argv = std.text.join(std.os.args(), " ")
-    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.14\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
+    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.15\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
     let msgs: Vec<str> = []
     let resumed_n = 0u64
     if session_path.len() > 0u64 {
@@ -391,6 +391,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     let silent_turns = 0u64
     let reminder_on = env_or("KIWI_PROGRESS_REMINDER", "1") != "0"
     let pending_steer: Vec<str> = []
+    let first_seen: Vec<str> = []
     // max_turns == 0 means no turn limit (time budget is the guard, as in Sweet).
     while max_turns == 0u64 || turn < max_turns {
         turn += 1u64
@@ -457,8 +458,14 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
         let got_reply = false
         while attempt < max_attempts && !got_reply {
             attempt += 1u64
+            std.Vec.clear(mut first_seen)
+            let req_t0 = std.perf.now_ns()
+            trace_emit(mut tr, "request_begin", "\"turn\":${std.text.show(turn)},\"attempt\":${std.text.show(attempt)},\"model\":${json_escape(cfg.model.clone())},\"chars\":${std.text.show(body.len())}")
             r = try {
                 chat_stream_ev(cfg, body.clone(), |k: str, d: str| -> bool {
+                    if first_seen.len() == 0u64 && (k == "reasoning" || k == "text") {
+                        first_seen.push(k.clone())
+                    }
                     if k == "reasoning" { on_event("thinking.delta", d) }
                     else if k == "tick" {
                         let ps = poll_steer()
@@ -475,6 +482,9 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                     e.error = "transport error (ClientError / InvalidHeader / BadReply)"
                     e
                 }
+            }
+            if first_seen.len() > 0u64 {
+                trace_emit(mut tr, "stream_first", "\"turn\":${std.text.show(turn)},\"attempt\":${std.text.show(attempt)},\"info\":${json_escape(first_seen[0].clone())}")
             }
             let empty_stream = r.status == 200u16 && r.finish_reason.len() == 0u64
             let retryable_status = r.status == 0u16 || r.status == 429u16 || r.status >= 500u16

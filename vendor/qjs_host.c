@@ -11,36 +11,67 @@
 #include <mach-o/dyld.h>
 #endif
 
-// Line reader for serve --stdio. A single static buffer is shared by the main
+// Line reader for serve --stdio. A single dynamic buffer is shared by the main
 // request loop and the steer poller that runs inside handle_request, so no
-// bytes are lost between them.
-static char g_inbuf[262144];
+// bytes are lost between them. Lines of any length are supported: when the
+// caller's output buffer is too small, the pending line is kept and its full
+// length is returned so the caller can retry with a larger buffer.
+static char *g_inbuf = NULL;
 static size_t g_inlen = 0;
+static size_t g_incap = 0;
+static char *g_line = NULL;
+static size_t g_linelen = 0;
+static int g_line_ready = 0;
+
+static int ensure_inbuf(size_t need) {
+    if (g_incap >= need) return 1;
+    size_t ncap = g_incap ? g_incap : 65536;
+    while (ncap < need) ncap *= 2;
+    char *p = (char *)realloc(g_inbuf, ncap);
+    if (!p) return 0;
+    g_inbuf = p;
+    g_incap = ncap;
+    return 1;
+}
 
 // Reads one newline-terminated line from stdin into out (newline stripped).
 // timeout_ms < 0 blocks until a line or EOF; 0 polls without blocking.
-// Returns 1 when a line was read, 0 on timeout, -1 on EOF.
+// Returns the line length, 0 on timeout, -1 on EOF. If the line does not fit
+// in out_cap-1 bytes, it is kept pending and the full length is returned.
 int32_t blood_stdin_readline(int32_t timeout_ms, char *out, size_t out_cap) {
+    if (!out || out_cap == 0) return -1;
     for (;;) {
-        for (size_t i = 0; i < g_inlen; i++) {
-            if (g_inbuf[i] == '\n') {
-                size_t n = i < out_cap - 1 ? i : out_cap - 1;
-                memcpy(out, g_inbuf, n);
-                out[n] = 0;
-                if (n > 0 && out[n - 1] == '\r') { out[n - 1] = 0; n -= 1; }
-                size_t rest = g_inlen - (i + 1);
-                memmove(g_inbuf, g_inbuf + i + 1, rest);
+        if (g_line_ready) {
+            if (out_cap > g_linelen) {
+                memcpy(out, g_line, g_linelen);
+                out[g_linelen] = 0;
+                g_line_ready = 0;
+                return (int32_t)g_linelen;
+            }
+            out[0] = 0;
+            return (int32_t)g_linelen;
+        }
+        if (g_inlen > 0) {
+            char *nl = (char *)memchr(g_inbuf, '\n', g_inlen);
+            if (nl) {
+                size_t len = (size_t)(nl - g_inbuf);
+                size_t n = len;
+                if (n > 0 && g_inbuf[n - 1] == '\r') n -= 1;
+                char *line = (char *)malloc(n + 1);
+                if (!line) return -1;
+                memcpy(line, g_inbuf, n);
+                line[n] = 0;
+                size_t rest = g_inlen - (len + 1);
+                memmove(g_inbuf, g_inbuf + len + 1, rest);
                 g_inlen = rest;
-                return (int32_t)n;
+                free(g_line);
+                g_line = line;
+                g_linelen = n;
+                g_line_ready = 1;
+                continue;
             }
         }
-        if (g_inlen >= sizeof(g_inbuf) - 1) {
-            size_t n = sizeof(g_inbuf) - 1 < out_cap - 1 ? sizeof(g_inbuf) - 1 : out_cap - 1;
-            memcpy(out, g_inbuf, n);
-            out[n] = 0;
-            g_inlen = 0;
-            return (int32_t)n;
-        }
+        if (!ensure_inbuf(g_inlen + 65536)) return -1;
         struct pollfd pfd;
         pfd.fd = 0;
         pfd.events = POLLIN;
@@ -48,7 +79,7 @@ int32_t blood_stdin_readline(int32_t timeout_ms, char *out, size_t out_cap) {
         int pr = poll(&pfd, 1, timeout_ms);
         if (pr == 0) return 0;
         if (pr < 0) return -1;
-        ssize_t r = read(0, g_inbuf + g_inlen, sizeof(g_inbuf) - 1 - g_inlen);
+        ssize_t r = read(0, g_inbuf + g_inlen, g_incap - g_inlen);
         if (r <= 0) return -1;
         g_inlen += (size_t)r;
     }
