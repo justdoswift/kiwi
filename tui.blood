@@ -354,7 +354,10 @@ priv fn tui_measured_speed(output: u64, reasoning: u64, ms: u64, ttft: u64, thin
     if tokens == 0u64 || w < 100u64 || tokens * 1000u64 > 10000u64 * w { return 0u64 }
     let tail = if ms > from { ms - from } else { 0u64 }
     if flow > 0u64 && flow * 4u64 < tail { return 0u64 }
-    if w < 1000u64 && start > 4u64 * w { return 0u64 }
+    // The held-window guard rejects non-stream bursts; when flow timing
+    // proves the reply streamed progressively, a short decode window after a
+    // long prompt prefill is a real (fast) speed, not a held burst.
+    if flow == 0u64 && w < 1000u64 && start > 4u64 * w { return 0u64 }
     if reasoning > 0u64 && first_text > 0u64 {
         let ft_delta = if first_text > ttft { first_text - ttft } else { 0u64 }
         if answer * ft_delta > 20u64 * reasoning * tail { return 0u64 }
@@ -1086,8 +1089,9 @@ priv fn tui_autocompact_path() -> str needs { std.sys.Env } {
 
 priv fn tui_autocompact_load() -> u64 needs { std.sys.Fs, std.sys.Env } {
     let p = tui_autocompact_path()
-    if p.len() == 0u64 { return 0u64 }
-    let t = try { std.sys.Fs.read_text(p)? } catch { _ => return 0u64 }
+    if p.len() == 0u64 { return 70u64 }
+    let t = try { std.sys.Fs.read_text(p)? } catch { _ => return 70u64 }
+    if std.text.trim(t.clone()).len() == 0u64 { return 70u64 }
     let n = std.num.parse_u64(std.text.trim(t)) ?? 0u64
     if n > 99u64 { return 0u64 }
     n
