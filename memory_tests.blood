@@ -89,3 +89,32 @@ test "session display keeps only user and assistant text" {
         assert !shown.contains("\"sys\"")
     }
 }
+
+test "session page returns tail then earlier pages in file order" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("kiwi-page")?
+        defer std.test.TempDir.close_quiet(move t)
+        let p = std.test.TempDir.join(t, "s.jsonl")?
+        let msgs: Vec<str> = []
+        let i = 0u64
+        while i < 10u64 {
+            msgs.push("{\"role\":\"user\",\"content\":\"u${std.text.show(i)}\"}")
+            msgs.push("{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":\"t${std.text.show(i)}\"}")
+            i += 1u64
+        }
+        assert session_save(p.clone(), msgs)
+        let tail = session_load_page(p.clone(), 0u64, 3u64)
+        assert tail.total == 10u64
+        assert tail.count == 3u64
+        assert tail.lines == "{\"role\":\"user\",\"content\":\"u7\"},{\"role\":\"user\",\"content\":\"u8\"},{\"role\":\"user\",\"content\":\"u9\"}"
+        let older = session_load_page(p.clone(), 3u64, 3u64)
+        assert older.count == 3u64
+        assert older.lines == "{\"role\":\"user\",\"content\":\"u4\"},{\"role\":\"user\",\"content\":\"u5\"},{\"role\":\"user\",\"content\":\"u6\"}"
+        let oldest = session_load_page(p.clone(), 9u64, 5u64)
+        assert oldest.count == 1u64
+        assert oldest.lines == "{\"role\":\"user\",\"content\":\"u0\"}"
+        let beyond = session_load_page(p.clone(), 50u64, 5u64)
+        assert beyond.count == 0u64
+        assert beyond.total == 10u64
+    }
+}

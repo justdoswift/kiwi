@@ -281,6 +281,15 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
         let shown = session_load_display(path.clone())
         return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":[${shown}]}"
     }
+    if method == "session.page" {
+        if !valid_session_id(sid.clone()) { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"bad session id\"}" }
+        let dir = session_dir()
+        let path = session_path(dir.clone(), sid.clone())
+        let offset = try { c.opt_u64("offset")? ?? 0u64 } catch { _ => 0u64 }
+        let limit = try { c.opt_u64("limit")? ?? 40u64 } catch { _ => 40u64 }
+        let pg = session_load_page(path.clone(), offset, limit)
+        return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"lines\":[${pg.lines}],\"count\":${std.text.show(pg.count)},\"total\":${std.text.show(pg.total)},\"offset\":${std.text.show(offset)}}}"
+    }
     if method == "session.name" {
         if !valid_session_id(sid.clone()) { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"bad session id\"}" }
         let dir = session_dir()

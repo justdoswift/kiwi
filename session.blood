@@ -242,6 +242,99 @@ pub fn session_load_display(path: str) -> str needs { std.sys.Fs } {
     out.into_str() ?? ""
 }
 
+
+/// One page of display lines counted from the end of the session file.
+pub struct SessionPage {
+    /// Comma-joined raw JSON lines, in file order.
+    pub lines: str = "",
+    /// Number of lines in this page.
+    pub count: u64 = 0,
+    /// Total display lines in the file.
+    pub total: u64 = 0,
+}
+
+/// Streams a session file and returns a window of display lines counted from
+/// the tail: skip `offset` display lines after the newest one, then take up to
+/// `limit` lines in file order. Only the window (plus a small slack) is kept
+/// in memory, so the client can show the newest page immediately and page
+/// older history in afterwards.
+/// Appends one raw session line to the page ring when it is a display line
+/// (user/assistant with non-empty text), trimming and bounding the ring.
+priv fn page_push_line(move r: Vec<str>, n_in: u64, lb: std.bytes.Bytes, keep: u64) -> (Vec<str>, u64) {
+    let n = n_in
+    let v = lb.view_of()
+    let a = 0u64
+    let z = v.len()
+    while a < z && (v[a] == 32u8 || v[a] == 9u8 || v[a] == 13u8) { a += 1u64 }
+    let e = z
+    while e > a && (v[e - 1u64] == 32u8 || v[e - 1u64] == 9u8 || v[e - 1u64] == 13u8) { e -= 1u64 }
+    if e > a && session_display_ok(v[a..e]) {
+        let s = std.text.from_utf8_slice(v[a..e]) ?? ""
+        r.push(s)
+        n += 1u64
+        if r.len() > keep + 128u64 {
+            let drop = r.len() - keep
+            let nr: Vec<str> = []
+            let j = drop
+            while j < r.len() { nr.push(r[j].clone()); j += 1u64 }
+            r = nr
+        }
+    }
+    (r, n)
+}
+
+pub fn session_load_page(path: str, offset: u64, limit: u64) -> SessionPage needs { std.sys.Fs } {
+    let pg = SessionPage {}
+    if limit == 0u64 { return pg }
+    let keep = offset + limit
+    let ring: Vec<str> = []
+    let sn = 0u64
+    let fd = try { std.sys.Fs.open(path.clone(), std.sys.OpenHow.Read)? } catch { _ => return pg }
+    defer std.sys.Fs.close_quiet(move fd)
+    let buf = std.bytes.Bytes.with_capacity(65536u64)
+    let line = std.bytes.Bytes.with_capacity(65536u64)
+    while true {
+        buf.clear()
+        let n = try { std.sys.Fs.read_some(fd, mut buf)? } catch { _ => 0u64 }
+        if n == 0u64 { break }
+        let bytes = buf.view_of()
+        let i = 0u64
+        while i < n {
+            let b = bytes[i]
+            i += 1u64
+            if b == 10u8 {
+                if line.len() > 0u64 {
+                    let res = page_push_line(move ring, sn, line, keep)
+                    ring = res.0
+                    sn = res.1
+                }
+                line.clear()
+            } else if b != 13u8 {
+                line.push_byte(b)
+            }
+        }
+    }
+    if line.len() > 0u64 {
+        let res = page_push_line(move ring, sn, line, keep)
+        ring = res.0
+        sn = res.1
+    }
+    pg.total = sn
+    let k = ring.len()
+    let end = if k > offset { k - offset } else { 0u64 }
+    let start = if end > limit { end - limit } else { 0u64 }
+    let out = std.bytes.Bytes.with_capacity(65536u64)
+    let i = start
+    while i < end {
+        if i > start { out.push_byte(44u8) }
+        out.push_str(ring[i])
+        i += 1u64
+    }
+    pg.count = end - start
+    pg.lines = out.into_str() ?? ""
+    pg
+}
+
 /// Newest saved session id in dir ("" when none).
 pub fn session_latest(dir: str) -> str needs { std.sys.Process } {
     let c = std.sys.command("/bin/ls")
