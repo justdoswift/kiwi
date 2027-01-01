@@ -2,6 +2,16 @@ namespace kiwi
 
 /// Writes one line to stdout (the protocol stream). Never use stdout for anything else in serve mode.
 fn serve_write(line: str) needs { std.sys.Stdio } {
+    // Large payloads (session.load) are written as two pieces so the response
+    // is not duplicated just to append a newline; small events stay one write.
+    if line.len() >= 65536u64 {
+        let _ = try {
+            std.sys.Stdio.write_out(line)?
+            std.sys.Stdio.write_out("\n")?
+            true
+        } catch { _ => false }
+        return
+    }
     let _ = try { std.sys.Stdio.write_out("${line}\n")?; true } catch { _ => false }
 }
 

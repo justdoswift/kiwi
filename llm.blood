@@ -128,19 +128,25 @@ pub fn chat_stream(cfg: LlmConfig, body: str, on_delta: |str| -> bool) -> LlmRep
 /// Streaming pump service: reads SSE on a worker thread and delivers deltas plus ~100ms "tick"
 /// events to the callback on the calling thread. Provided by [[LlmPumpLive]] at the entry.
 pub service LlmPump {
-    fn run(cfg: LlmConfig, body: str, on_ev: |str, str| -> bool) -> LlmReply fails { http.ClientError, http.InvalidHeader, http.BadReply }
+    fn run(cfg: LlmConfig, move body: Vec<u8>, on_ev: |str, str| -> bool) -> LlmReply fails { http.ClientError, http.InvalidHeader, http.BadReply }
 }
 
 /// Worker-thread implementation: deliver "reasoning" / "text" deltas and "tick" on a 100ms timer.
 pub layer LlmPumpLive: LlmPump needs { http.Client, std.tasks.Tasks } {
-    fn run(cfg: LlmConfig, body: str, on_ev: |str, str| -> bool) -> LlmReply fails { http.ClientError, http.InvalidHeader, http.BadReply } {
+    fn run(cfg: LlmConfig, move body: Vec<u8>, on_ev: |str, str| -> bool) -> LlmReply fails { http.ClientError, http.InvalidHeader, http.BadReply } {
+        // Hand the owned request body to the worker through a channel: a
+        // scoped fork cannot capture a non-copy local, and cloning it would
+        // duplicate a multi-MB body for nothing.
+        let body_ch: std.sync.Channel<Vec<u8>> = std.sync.Channel.new<Vec<u8>>(1u64)
+        let _ = body_ch.try_send(move body)
         let ch: std.sync.Channel<str> = std.sync.Channel.new<str>(0u64)
         let sink = ch.sink()
         let reply = LlmReply {}
         let dropped = false
         scope {
             let t = fork {
-                llm_stream_worker(cfg.clone(), body, sink)
+                let b = try { body_ch.recv()? } catch { _ => [] }
+                llm_stream_worker(cfg.clone(), move b, sink)
             }
             let running = true
             while running {
@@ -180,6 +186,7 @@ pub layer LlmPumpLive: LlmPump needs { http.Client, std.tasks.Tasks } {
         std.sync.Sink.release<str>(move sink)
         ch.close()
         let _ = std.sync.Channel.into_vec<str>(move ch)
+        std.sync.Channel.release<Vec<u8>>(move body_ch)
         reply
     }
 }
@@ -187,14 +194,20 @@ pub layer LlmPumpLive: LlmPump needs { http.Client, std.tasks.Tasks } {
 /// Same as [[chat_stream]] but reports reasoning and content deltas through one callback:
 /// \`kind\` is "reasoning", "text" or "tick". Return false to stop streaming early.
 pub fn chat_stream_ev(cfg: LlmConfig, body: str, on_ev: |str, str| -> bool) -> LlmReply needs { LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply } {
-    LlmPump.run(cfg, body, on_ev)?
+    chat_stream_ev_bytes(cfg, std.bytes.of_str(body), on_ev)?
+}
+
+/// Owned-bytes variant: the request body moves all the way into the HTTP
+/// request instead of being cloned once per layer.
+pub fn chat_stream_ev_bytes(cfg: LlmConfig, move body: Vec<u8>, on_ev: |str, str| -> bool) -> LlmReply needs { LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply } {
+    LlmPump.run(cfg, move body, on_ev)?
 }
 
 /// Runs on the worker thread: performs the HTTP request, sends "R<payload>"/"T<payload>" deltas and
 /// a final "D" sentinel, and returns the accumulated reply. Transport errors become a status-0 reply.
-priv fn llm_stream_worker(cfg: LlmConfig, body: str, sink: std.sync.Sink<str>) -> LlmReply needs { http.Client } {
+priv fn llm_stream_worker(cfg: LlmConfig, move body: Vec<u8>, sink: std.sync.Sink<str>) -> LlmReply needs { http.Client } {
     let out = try {
-        llm_stream_core(cfg, body, sink)?
+        llm_stream_core(cfg, move body, sink)?
     } catch {
         _ => {
             let e = LlmReply {}
@@ -208,13 +221,14 @@ priv fn llm_stream_worker(cfg: LlmConfig, body: str, sink: std.sync.Sink<str>) -
     out
 }
 
-priv fn llm_stream_core(cfg: LlmConfig, body: str, sink: std.sync.Sink<str>) -> LlmReply needs { http.Client } fails { http.ClientError, http.InvalidHeader, http.BadReply } {
+priv fn llm_stream_core(cfg: LlmConfig, move body: Vec<u8>, sink: std.sync.Sink<str>) -> LlmReply needs { http.Client } fails { http.ClientError, http.InvalidHeader, http.BadReply } {
     let url = "${cfg.base_url}/chat/completions"
     let vt = version_text()
     let vnum = if vt.len() > 5u64 { vt[5u64..vt.len()].clone() } else { vt.clone() }
     let ua = "kiwi/${vnum} (blood)"
     let req = http.ClientRequest.post(url)
-        .with_json_body(body)
+        .with_bytes_body(move body)
+        .with_header("Content-Type", "application/json")?
         .with_header("Authorization", "Bearer ${cfg.api_key}")?
         .with_header("Accept", "text/event-stream")?
         .with_header("User-Agent", ua)?

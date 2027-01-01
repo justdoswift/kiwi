@@ -1,0 +1,91 @@
+namespace kiwi
+
+test "session append creates and appends without truncating" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("kiwi-mem")?
+        defer std.test.TempDir.close_quiet(move t)
+        let p = std.test.TempDir.join(t, "s.jsonl")?
+        let a: Vec<str> = ["{\"role\":\"user\",\"content\":\"a\"}"]
+        assert session_append(p.clone(), a)
+        assert session_count(p.clone()) == 1u64
+        let b: Vec<str> = ["{\"role\":\"assistant\",\"content\":\"b\"}", "{\"role\":\"user\",\"content\":\"c\"}"]
+        assert session_append(p.clone(), b)
+        assert session_count(p.clone()) == 3u64
+        let back = session_load(p.clone())
+        assert back.len() == 3u64
+        assert back[0].contains("\"a\"")
+        assert back[1].contains("\"b\"")
+        assert back[2].contains("\"c\"")
+        // Blank lines are not counted as messages.
+        let blank: Vec<str> = ["", "   "]
+        assert session_append(p.clone(), blank)
+        assert session_count(p.clone()) == 3u64
+    }
+}
+
+test "streamed request body matches the in-memory builder" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("kiwi-mem")?
+        defer std.test.TempDir.close_quiet(move t)
+        let p = std.test.TempDir.join(t, "s.jsonl")?
+        let history: Vec<str> = [
+            "{\"role\":\"system\",\"content\":\"sys\"}",
+            "{\"role\":\"user\",\"content\":\"hi\"}",
+            "{\"role\":\"assistant\",\"content\":\"hello\"}",
+        ]
+        assert session_save(p.clone(), history)
+        let saved_tail: Vec<str> = ["{\"role\":\"assistant\",\"content\":\"saved tail\"}"]
+        assert session_append(p.clone(), saved_tail)
+        let tail: Vec<str> = [
+            "{\"role\":\"assistant\",\"content\":\"saved tail\"}",
+            "{\"role\":\"assistant\",\"content\":\"unsaved tail\"}",
+            "{\"role\":\"user\",\"content\":\"steer one\"}",
+            "{\"role\":\"user\",\"content\":\"steer two\"}",
+        ]
+        let all: Vec<str> = []
+        for m in history { all.push(m.clone()) }
+        for m in tail { all.push(m.clone()) }
+        let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m", max_tokens: 8192u64, reasoning_effort: "high" }
+        let ephemeral = ",{\"role\":\"system\",\"content\":\"reminder\"}"
+        let tools = "[{\"type\":\"function\",\"function\":{\"name\":\"codemode\"}}]"
+        let want = build_request_body_bytes(cfg, all, ephemeral, 2u64, tools)
+        let got = build_request_body_file_bytes(cfg, p.clone(), tail, 1u64, ephemeral, 2u64, tools)
+        assert want.len() == got.len()
+        assert std.text.from_utf8_lossy(want) == std.text.from_utf8_lossy(got)
+
+        // No steers, no ephemeral: everything already lives in the session file.
+        let all2: Vec<str> = []
+        for m in history { all2.push(m.clone()) }
+        for m in saved_tail { all2.push(m.clone()) }
+        let want2 = build_request_body_bytes(cfg, all2, "", 0u64, tools)
+        let got2 = build_request_body_file_bytes(cfg, p.clone(), [], 0u64, "", 0u64, tools)
+        assert std.text.from_utf8_lossy(want2) == std.text.from_utf8_lossy(got2)
+
+        // New session: empty history file, everything in the tail.
+        let p2 = std.test.TempDir.join(t, "new.jsonl")?
+        let fresh: Vec<str> = ["{\"role\":\"system\",\"content\":\"sys\"}", "{\"role\":\"user\",\"content\":\"hi\"}"]
+        let want3 = build_request_body_bytes(cfg, fresh, "", 0u64, tools)
+        let got3 = build_request_body_file_bytes(cfg, p2.clone(), fresh, 0u64, "", 0u64, tools)
+        assert std.text.from_utf8_lossy(want3) == std.text.from_utf8_lossy(got3)
+    }
+}
+
+test "session display keeps only user and assistant text" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("kiwi-mem")?
+        defer std.test.TempDir.close_quiet(move t)
+        let p = std.test.TempDir.join(t, "s.jsonl")?
+        let msgs: Vec<str> = [
+            "{\"role\":\"system\",\"content\":\"sys\"}",
+            "{\"role\":\"user\",\"content\":\"hi\"}",
+            "{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"tool output\"}",
+            "{\"role\":\"assistant\",\"content\":\"hello\"}",
+        ]
+        assert session_save(p.clone(), msgs)
+        let shown = session_load_display(p.clone())
+        assert shown.contains("\"hi\"")
+        assert shown.contains("\"hello\"")
+        assert !shown.contains("tool output")
+        assert !shown.contains("\"sys\"")
+    }
+}

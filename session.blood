@@ -51,6 +51,46 @@ pub fn session_load(path: str) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
+/// Counts non-empty message lines without keeping them in memory.
+pub fn session_count(path: str) -> u64 needs { std.sys.Fs } {
+    let n_lines = 0u64
+    let fd = try { std.sys.Fs.open(path.clone(), std.sys.OpenHow.Read)? } catch { _ => return 0u64 }
+    defer std.sys.Fs.close_quiet(move fd)
+    let buf = std.bytes.Bytes.with_capacity(65536u64)
+    let line = std.bytes.Bytes.with_capacity(65536u64)
+    while true {
+        buf.clear()
+        let n = try { std.sys.Fs.read_some(fd, mut buf)? } catch { _ => 0u64 }
+        if n == 0u64 { break }
+        let bytes = buf.view_of()
+        let i = 0u64
+        while i < n {
+            let c = bytes[i]
+            i += 1u64
+            if c == 10u8 {
+                let lb = line.view_of()
+                let a = 0u64
+                let z = lb.len()
+                while a < z && (lb[a] == 32u8 || lb[a] == 9u8 || lb[a] == 13u8) { a += 1u64 }
+                let e = z
+                while e > a && (lb[e - 1u64] == 32u8 || lb[e - 1u64] == 9u8 || lb[e - 1u64] == 13u8) { e -= 1u64 }
+                if e > a { n_lines += 1u64 }
+                line.clear()
+            } else if c != 13u8 {
+                line.push_byte(c)
+            }
+        }
+    }
+    let lb = line.view_of()
+    let a = 0u64
+    let z = lb.len()
+    while a < z && (lb[a] == 32u8 || lb[a] == 9u8 || lb[a] == 13u8) { a += 1u64 }
+    let e = z
+    while e > a && (lb[e - 1u64] == 32u8 || lb[e - 1u64] == 9u8 || lb[e - 1u64] == 13u8) { e -= 1u64 }
+    if e > a { n_lines += 1u64 }
+    n_lines
+}
+
 /// Summary of a session file obtained without loading the whole file.
 pub struct SessionScan {
     pub lines: u64 = 0,
@@ -99,6 +139,36 @@ pub fn session_scan(path: str) -> SessionScan needs { std.sys.Fs } {
     out
 }
 
+/// Appends message lines to a session file (creating it when missing), so a
+/// long-running agent can persist each turn without rewriting history.
+pub fn session_append(path: str, msgs: [str]) -> bool needs { std.sys.Fs } {
+    if msgs.len() == 0u64 { return true }
+    let fd = try {
+        std.sys.Fs.open(path.clone(), std.sys.OpenHow.Append)?
+    } catch {
+        _ => {
+            let made = try { std.sys.Fs.write(path.clone(), std.bytes.of_str(""))?; true } catch { _ => false }
+            if !made { return false }
+            try { std.sys.Fs.open(path.clone(), std.sys.OpenHow.Append)? } catch { _ => return false }
+        }
+    }
+    let nl = std.bytes.of_str("\n")
+    let ok = true
+    for m in msgs {
+        let wrote = try {
+            std.sys.Fs.write_all(fd, std.bytes.of_str(m))?
+            std.sys.Fs.write_all(fd, nl)?
+            true
+        } catch { _ => false }
+        if !wrote {
+            ok = false
+            break
+        }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    ok
+}
+
 pub fn session_save(path: str, msgs: Vec<str>) -> bool needs { std.sys.Fs } {
     let fd = try { std.sys.Fs.open(path.clone(), std.sys.OpenHow.ReadWriteCreateTrunc)? } catch { _ => return false }
     let nl = std.bytes.of_str("\n")
@@ -118,15 +188,29 @@ pub fn session_save(path: str, msgs: Vec<str>) -> bool needs { std.sys.Fs } {
     ok
 }
 
-fn session_display_line(l: str) -> str {
-    if l.len() == 0u64 { return "" }
-    let lb = std.bytes.of_str(l.clone())
-    let c = std.json.Cursor.new(lb)
+fn session_display_ok(b: [u8]) -> bool {
+    if b.len() == 0u64 { return false }
+    let c = std.json.Cursor.new(b)
     let role = try { c.opt_str("role")? ?? "" } catch { _ => "" }
-    if role != "user" && role != "assistant" { return "" }
+    if role != "user" && role != "assistant" { return false }
     let content = try { c.opt_str("content")? ?? "" } catch { _ => "" }
-    if content.len() == 0u64 { return "" }
-    l.clone()
+    content.len() > 0u64
+}
+
+/// Pushes the trimmed non-empty display line bytes, or skips it.
+fn push_display_line(mut out: std.bytes.Bytes, line: std.bytes.Bytes, mut sn: u64) -> u64 {
+    let lb = line.view_of()
+    let a = 0u64
+    let z = lb.len()
+    while a < z && (lb[a] == 32u8 || lb[a] == 9u8 || lb[a] == 13u8) { a += 1u64 }
+    let e = z
+    while e > a && (lb[e - 1u64] == 32u8 || lb[e - 1u64] == 9u8 || lb[e - 1u64] == 13u8) { e -= 1u64 }
+    if e > a && session_display_ok(lb[a..e]) {
+        if sn > 0u64 { out.push_byte(44u8) }
+        out.push_bytes(lb[a..e])
+        sn += 1u64
+    }
+    sn
 }
 
 /// Streams a session file and returns only the user/assistant text lines the
@@ -134,8 +218,11 @@ fn session_display_line(l: str) -> str {
 /// base64 images; they are discarded while streaming, so loading a 16MB
 /// session for display no longer reads the whole file into memory.
 pub fn session_load_display(path: str) -> str needs { std.sys.Fs } {
-    let out = ""
-    let fd = try { std.sys.Fs.open(path.clone(), std.sys.OpenHow.Read)? } catch { _ => return out }
+    // Pre-size from the file size so a large display set is not regrown by
+    // doubling (which briefly holds twice the result).
+    let hint = try { std.sys.Fs.stat(path.clone())?.len } catch { _ => 0u64 }
+    let out = std.bytes.Bytes.with_capacity(hint + 2u64)
+    let fd = try { std.sys.Fs.open(path.clone(), std.sys.OpenHow.Read)? } catch { _ => return "" }
     defer std.sys.Fs.close_quiet(move fd)
     let buf = std.bytes.Bytes.with_capacity(65536u64)
     let line = std.bytes.Bytes.with_capacity(65536u64)
@@ -151,12 +238,7 @@ pub fn session_load_display(path: str) -> str needs { std.sys.Fs } {
             i += 1u64
             if b == 10u8 {
                 if line.len() > 0u64 {
-                    let d = session_display_line(std.text.trim(line.to_str() ?? ""))
-                    if d.len() > 0u64 {
-                        if sn > 0u64 { std.text.push(mut out, ",") }
-                        sn += 1u64
-                        std.text.push(mut out, d.clone())
-                    }
+                    sn = push_display_line(mut out, line, mut sn)
                 }
                 line.clear()
             } else if b != 13u8 {
@@ -165,14 +247,9 @@ pub fn session_load_display(path: str) -> str needs { std.sys.Fs } {
         }
     }
     if line.len() > 0u64 {
-        let d = session_display_line(std.text.trim(line.to_str() ?? ""))
-        if d.len() > 0u64 {
-            if sn > 0u64 { std.text.push(mut out, ",") }
-            sn += 1u64
-            std.text.push(mut out, d.clone())
-        }
+        sn = push_display_line(mut out, line, mut sn)
     }
-    out
+    out.into_str() ?? ""
 }
 
 /// Newest saved session id in dir ("" when none).
