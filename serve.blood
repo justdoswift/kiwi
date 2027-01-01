@@ -64,6 +64,14 @@ fn session_title(lines: Vec<str>) -> str {
     ""
 }
 
+fn session_title_head(head: str) -> str {
+    for l in std.text.lines(head) {
+        let t = title_from_line(l.clone())
+        if t.len() > 0u64 { return t }
+    }
+    ""
+}
+
 /// Lists models the gateway exposes (id + context window) as a JSON array.
 fn models_array() -> str needs { http.Client, std.sys.Env } {
     let base = env_or("KIWI_BASE_URL", "http://127.0.0.1:3425/v1")
@@ -226,9 +234,9 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
         for e in names {
             if e.name.ends_with(".jsonl") {
                 let p = "${dir}/${e.name}"
-                let lines = session_load(p.clone())
-                let n = lines.len()
-                let title = session_title(lines)
+                let scan = session_scan(p.clone())
+                let n = scan.lines
+                let title = session_title_head(scan.head.clone())
                 let sid = e.name[0u64..e.name.len() - 6u64].clone()
                 if n_i > 0u64 { std.text.push(mut arr, ",") }
                 n_i += 1u64
@@ -256,9 +264,12 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
         if !valid_session_id(sid.clone()) { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"bad session id\"}" }
         let dir = session_dir()
         let path = session_path(dir.clone(), sid.clone())
-        let lines = session_load(path.clone())
-        let joined = std.text.join(lines, ",")
-        return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":[${joined}]}"
+        // Only user/assistant text messages are displayed by the client; tool
+        // results can carry multi-MB base64 images. Streaming the filter keeps
+        // the response small (16MB -> tens of KB) and avoids both sides
+        // holding huge strings for nothing.
+        let shown = session_load_display(path.clone())
+        return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":[${shown}]}"
     }
     if method == "session.name" {
         if !valid_session_id(sid.clone()) { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"bad session id\"}" }
@@ -408,8 +419,12 @@ pub fn serve_main() -> u8 needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, 
     let tr = trace_open(trace_dir(), "serve")
     trace_emit(mut tr, "serve_start", "\"version\":${json_escape(vt.clone())}")
     let running = true
+    // Idle exit: an idle serve process holds the allocator high-water mark of
+    // its last big session (macOS malloc does not return freed large blocks).
+    // Exit after 60s without requests; the client respawns on the next call.
+    let idle_ms = std.num.parse_i64(env_or("KIWI_SERVE_IDLE_MS", "60000")) ?? 60000i64
     while running {
-        let raw = serve_readline(-1)
+        let raw = if idle_ms > 0i64 { serve_readline(idle_ms.to_i32()) } else { serve_readline(-1) }
         if raw.len() == 0u64 { break }
         let t = std.text.trim(raw.clone())
         if t.len() > 0u64 {
@@ -422,6 +437,9 @@ pub fn serve_main() -> u8 needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, 
             let resp = handle_request(t.clone())
             trace_emit(mut tr, "serve_response", "\"id\":${std.text.show(rid)},\"method\":${json_escape(rmeth.clone())},\"duration_ms\":${std.text.show((std.perf.now_ns() - rs) / 1000000u64)},\"resp_chars\":${std.text.show(resp.len())}")
             serve_write(resp)
+            // Give freed large buffers back to the OS so an idle process does
+            // not keep the peak of a 16MB-image session resident.
+            let _ = Qjs.blood_release_memory()
         }
     }
     trace_emit(mut tr, "serve_end", "\"reason\":\"eof\"")

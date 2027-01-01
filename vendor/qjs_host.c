@@ -9,6 +9,9 @@
 #include <poll.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
+#include <malloc/malloc.h>
+#else
+#include <malloc.h>
 #endif
 
 // Line reader for serve --stdio. A single dynamic buffer is shared by the main
@@ -83,6 +86,18 @@ int32_t blood_stdin_readline(int32_t timeout_ms, char *out, size_t out_cap) {
         if (r <= 0) return -1;
         g_inlen += (size_t)r;
     }
+}
+
+// Returns free heap pages to the OS. macOS malloc keeps freed large blocks
+// resident ("Malloc Large (empty)"), which made idle serve processes hold
+// 150MB+ after handling a session with base64 images; pressure relief releases
+// them without touching live allocations.
+void blood_release_memory(void) {
+#ifdef __APPLE__
+    malloc_zone_pressure_relief(NULL, 0);
+#else
+    malloc_trim(0);
+#endif
 }
 
 // Writes the current executable's absolute path into out (NUL-terminated); returns length or -1.

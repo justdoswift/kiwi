@@ -95,6 +95,48 @@ pub fn build_request_body(cfg: LlmConfig, messages_json: str, tools_json: str) -
     "{\"model\":${m},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":${mt}${ef},\"messages\":[${messages_json}],\"tools\":${tools_json}}"
 }
 
+/// Builds the request body straight from the message list (and any ephemeral
+/// reminders/steers) so a 16MB history is not copied into an intermediate
+/// joined string before the body is assembled. The last ${steer_count}
+/// messages are steered user interjections, placed after the steer hint.
+pub fn build_request_body_msgs(cfg: LlmConfig, msgs: Vec<str>, ephemeral: str, steer_count: u64, tools_json: str) -> str needs { std.sys.Env } {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"model\":")
+    b.push_str(json_escape(cfg.model))
+    b.push_str(",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":")
+    b.push_u64(cfg.max_tokens)
+    let effort = if cfg.reasoning_effort.len() > 0u64 { cfg.reasoning_effort.clone() } else { env_or("KIWI_REASONING_EFFORT", "") }
+    if effort.len() > 0u64 {
+        b.push_str(",\"reasoning_effort\":")
+        b.push_str(json_escape(effort))
+    }
+    b.push_str(",\"messages\":[")
+    let n = msgs.len()
+    let prefix = if n > steer_count { n - steer_count } else { 0u64 }
+    let i = 0u64
+    while i < prefix {
+        if i > 0u64 { b.push_byte(44u8) }
+        b.push_str(msgs[i].clone())
+        i += 1u64
+    }
+    if ephemeral.len() > 0u64 { b.push_str(ephemeral.clone()) }
+    if steer_count > 0u64 {
+        b.push_str(",{\"role\":\"system\",\"content\":")
+        b.push_str(json_escape(steer_hint()))
+        b.push_byte(125u8)
+        let k = prefix
+        while k < n {
+            b.push_byte(44u8)
+            b.push_str(msgs[k].clone())
+            k += 1u64
+        }
+    }
+    b.push_str("],\"tools\":")
+    b.push_str(tools_json)
+    b.push_byte(125u8)
+    b.to_str() ?? "{}"
+}
+
 priv struct CallInfo {
     name: str = ""
     ms: u64 = 0
@@ -342,7 +384,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     }
     let tools_json = if is_sub { "[${codemode_tool_json()}]" } else { tools_json_for(depth) }
     let argv = std.text.join(std.os.args(), " ")
-    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.16\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
+    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.17\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
     let msgs: Vec<str> = []
     let resumed_n = 0u64
     if session_path.len() > 0u64 {
@@ -445,20 +487,15 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                 }
             }
         }
-        let joined = std.text.join(msgs, ",")
-        if ephemeral.len() > 0u64 { std.text.push(mut joined, ephemeral.clone()) }
         let n_steers = turn_steers.len()
         if n_steers > 0u64 {
-            std.text.push(mut joined, ",{\"role\":\"system\",\"content\":${json_escape(steer_hint())}}")
             for s in turn_steers {
                 msgs.push(s.clone())
-                std.text.push(mut joined, ",")
-                std.text.push(mut joined, s.clone())
                 trace_emit(mut tr, "user_steer", "\"turn\":${std.text.show(turn)}")
                 let _ = on_event("user.steer", "\"turn\":${std.text.show(turn)}")
             }
         }
-        let body = build_request_body(cfg, joined, tools_json.clone())
+        let body = build_request_body_msgs(cfg, msgs, ephemeral, n_steers, tools_json.clone())
         trace_emit(mut tr, "turn_start", "\"turn\":${std.text.show(turn)},\"messages\":${std.text.show(msgs.len())},\"steers\":${std.text.show(n_steers)},\"request_chars\":${std.text.show(body.len())}")
         if !on_event("turn.start", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)}") { error_msg = "aborted"; break }
         let r = LlmReply {}
