@@ -131,6 +131,12 @@ pub fn checklist_guidance() -> str {
 - Skip the checklist for trivial single-step requests and pure questions; never let maintaining it delay the actual work."##
 }
 
+/// Injected right before steered (interjection) user messages so the model
+/// answers the user's interjection directly instead of only continuing its plan.
+pub fn steer_hint() -> str {
+    r##"The user sent an interjection (the next message) while you were working. Address it directly in your reply before continuing the previous task: answer their question or follow their new instruction, and acknowledge the change briefly."##
+}
+
 pub fn progress_reminder() -> str {
     r##"Progress check: if you have not already updated the user since the last tool results, start your reply with 1-2 concise sentences in the user's language saying what you ran or checked, what you found or concluded, and what is next (or where you are blocked). If you already updated them and nothing changed, skip the update and continue with your tool calls or your final answer."##
 }

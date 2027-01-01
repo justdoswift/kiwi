@@ -342,7 +342,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     }
     let tools_json = if is_sub { "[${codemode_tool_json()}]" } else { tools_json_for(depth) }
     let argv = std.text.join(std.os.args(), " ")
-    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.15\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
+    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.16\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
     let msgs: Vec<str> = []
     let resumed_n = 0u64
     if session_path.len() > 0u64 {
@@ -395,20 +395,19 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     // max_turns == 0 means no turn limit (time budget is the guard, as in Sweet).
     while max_turns == 0u64 || turn < max_turns {
         turn += 1u64
-        // Inject steered user messages queued while the previous turn/tool ran.
+        // Collect steered user messages queued while the previous turn/tool ran.
+        // They are appended after the system reminders below so the user's
+        // interjection is the last message the model sees.
+        let turn_steers: Vec<str> = []
         let st_i = 0u64
         while st_i < pending_steer.len() {
-            msgs.push(pending_steer[st_i].clone())
-            trace_emit(mut tr, "user_steer", "\"turn\":${std.text.show(turn)}")
-            let _ = on_event("user.steer", "\"turn\":${std.text.show(turn)}")
+            turn_steers.push(pending_steer[st_i].clone())
             st_i += 1u64
         }
         std.Vec.clear(mut pending_steer)
         let st_p = poll_steer()
         while st_p.len() > 0u64 {
-            msgs.push(st_p.clone())
-            trace_emit(mut tr, "user_steer", "\"turn\":${std.text.show(turn)}")
-            let _ = on_event("user.steer", "\"turn\":${std.text.show(turn)}")
+            turn_steers.push(st_p.clone())
             st_p = poll_steer()
         }
         if compact_at > 0u64 && last_prompt_tokens >= compact_at {
@@ -426,7 +425,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
             if last_assistant_had_text { silent_turns = 0u64 } else { silent_turns += 1u64 }
             // Sweet's strategy: remind before every request that follows a
             // silent tool-calling turn, at most once every 20 seconds.
-            if reminder_on && !last_assistant_had_text && (last_reminder_ns == 0u64 || now_ns - last_reminder_ns >= 20u64 * 1000000000u64) {
+            if reminder_on && turn_steers.len() == 0u64 && !last_assistant_had_text && (last_reminder_ns == 0u64 || now_ns - last_reminder_ns >= 20u64 * 1000000000u64) {
                 std.text.push(mut ephemeral, ",{\"role\":\"system\",\"content\":${json_escape(progress_reminder())}}")
                 last_reminder_ns = now_ns
                 trace_emit(mut tr, "progress_reminder", "\"turn\":${std.text.show(turn)}")
@@ -448,8 +447,19 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
         }
         let joined = std.text.join(msgs, ",")
         if ephemeral.len() > 0u64 { std.text.push(mut joined, ephemeral.clone()) }
+        let n_steers = turn_steers.len()
+        if n_steers > 0u64 {
+            std.text.push(mut joined, ",{\"role\":\"system\",\"content\":${json_escape(steer_hint())}}")
+            for s in turn_steers {
+                msgs.push(s.clone())
+                std.text.push(mut joined, ",")
+                std.text.push(mut joined, s.clone())
+                trace_emit(mut tr, "user_steer", "\"turn\":${std.text.show(turn)}")
+                let _ = on_event("user.steer", "\"turn\":${std.text.show(turn)}")
+            }
+        }
         let body = build_request_body(cfg, joined, tools_json.clone())
-        trace_emit(mut tr, "turn_start", "\"turn\":${std.text.show(turn)},\"messages\":${std.text.show(msgs.len())},\"request_chars\":${std.text.show(body.len())}")
+        trace_emit(mut tr, "turn_start", "\"turn\":${std.text.show(turn)},\"messages\":${std.text.show(msgs.len())},\"steers\":${std.text.show(n_steers)},\"request_chars\":${std.text.show(body.len())}")
         if !on_event("turn.start", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)}") { error_msg = "aborted"; break }
         let r = LlmReply {}
         let attempt = 0u64
@@ -531,25 +541,14 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
             msgs.push("{\"role\":\"assistant\",\"content\":${acf}}")
             let _ = on_event("turn.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)},\"total_tokens\":${std.text.show(r.total_tokens)},\"reasoning_tokens\":${std.text.show(r.reasoning_tokens)},\"duration_ms\":${std.text.show(r.duration_ms)},\"ttft_ms\":${std.text.show(r.ttft_ms)},\"first_output_ms\":${std.text.show(r.first_output_ms)},\"first_reason_ms\":${std.text.show(r.first_reason_ms)},\"first_text_ms\":${std.text.show(r.first_text_ms)},\"flow_ms\":${std.text.show(r.flow_ms)}")
             // A steered message may have arrived during streaming: continue the run.
-            let had_steer = false
-            let p_i = 0u64
-            while p_i < pending_steer.len() {
-                msgs.push(pending_steer[p_i].clone())
-                trace_emit(mut tr, "user_steer", "\"turn\":${std.text.show(turn)}")
-                let _ = on_event("user.steer", "\"turn\":${std.text.show(turn)}")
-                p_i += 1u64
-                had_steer = true
-            }
-            std.Vec.clear(mut pending_steer)
+            // Leave it in pending_steer so the next turn appends it after any
+            // system reminders and adds the steer hint.
             let st_f = poll_steer()
             while st_f.len() > 0u64 {
-                msgs.push(st_f.clone())
-                trace_emit(mut tr, "user_steer", "\"turn\":${std.text.show(turn)}")
-                let _ = on_event("user.steer", "\"turn\":${std.text.show(turn)}")
-                had_steer = true
+                pending_steer.push(st_f.clone())
                 st_f = poll_steer()
             }
-            if had_steer {
+            if pending_steer.len() > 0u64 {
                 if session_path.len() > 0u64 { let _ = session_save(session_path.clone(), msgs.clone()) }
                 continue
             }

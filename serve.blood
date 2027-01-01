@@ -9,6 +9,8 @@ fn serve_write(line: str) needs { std.sys.Stdio } {
 fn serve_emit(kind: str, data: str) needs { std.sys.Stdio } {
     if kind == "text.delta" {
         serve_write("{\"type\":\"text.delta\",\"text\":${json_escape(data)}}")
+    } else if data.len() == 0u64 {
+        serve_write("{\"type\":${json_escape(kind)}}")
     } else {
         serve_write("{\"type\":${json_escape(kind)},${data}}")
     }
