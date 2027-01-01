@@ -761,7 +761,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
             let t_tool = std.perf.now_ns()
             let out = if tc.name == "codemode" {
                 if qjs is .None {
-                    let nh = Qjs.qjs_new(64u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return "error: qjs_new failed"
+                    let nh = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return "error: qjs_new failed"
                     if is_sub && role_read_only(cfg.role.clone()) {
                         let _ = eval_js(nh, readonly_patch_js(), 5000u32)?
                     }
