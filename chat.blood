@@ -13,7 +13,7 @@ pub fn simple_chat_body(model: str, prompt: str, max_tokens: u64) -> str {
     "{\"model\":${m},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":${mt},\"messages\":[{\"role\":\"user\",\"content\":${p}}]}"
 }
 
-pub fn smoke_chat(prompt: str) -> str needs { http.Client, std.sys.Env, LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply } {
+pub fn smoke_chat(prompt: str) -> str needs { std.sys.Env, LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply } {
     let cfg = LlmConfig {
         base_url: env_or("KIWI_BASE_URL", "http://127.0.0.1:3425/v1"),
         api_key: env_or("KIWI_API_KEY", "magpie"),

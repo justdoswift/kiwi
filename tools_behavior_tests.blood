@@ -11,18 +11,18 @@ test "truncate_middle cuts on line boundaries and names omitted lines" {
     assert out.starts_with("line-0\n")
     assert out.ends_with("line-199\n")
     assert count_lines(lines.clone()) == 200u64
-    assert count_lines("a\nb".clone()) == 2u64
-    assert truncate_middle("short".clone(), 500u64, "") == "short"
+    assert count_lines("a\nb") == 2u64
+    assert truncate_middle("short", 500u64, "") == "short"
 }
 
 test "line similarity and edit hints" {
-    assert line_similarity("  let x = 1;".clone(), "let x = 1;".clone()) == 100u64
-    assert line_similarity("let x = 1;".clone(), "let y = 2;".clone()) < 100u64
-    let hint = edit_failure_hint("f.txt".clone(), "alpha\n  beta = 2;\ngamma\n".clone(), "beta = 2;\nmissing\n".clone(), "not_found")
+    assert line_similarity("  let x = 1;", "let x = 1;") == 100u64
+    assert line_similarity("let x = 1;", "let y = 2;") < 100u64
+    let hint = edit_failure_hint("f.txt", "alpha\n  beta = 2;\ngamma\n", "beta = 2;\nmissing\n", "not_found")
     assert hint.contains("[edit hint]")
     assert hint.contains("line 2")
     assert hint.contains("tools.read")
-    let dup = edit_failure_hint("f.txt".clone(), "a\nx\nb\nx\n".clone(), "x".clone(), "multiple")
+    let dup = edit_failure_hint("f.txt", "a\nx\nb\nx\n", "x", "multiple")
     assert dup.contains("line 2") && dup.contains("line 4")
 }
 
@@ -45,10 +45,10 @@ test "bash background starts a job and writes status/log" {
             while waited < 50u64 && !done {
                 std.time.sleep(std.time.millis(100))
                 waited += 1u64
-                if (try { std.sys.Fs.exists(statp.clone())? } catch { _ => false }) { done = true }
+                if (std.sys.Fs.exists(statp) ?? false) { done = true }
             }
             assert done
-            let log = try { std.sys.Fs.read_text(logp.clone())? } catch { _ => "" }
+            let log = std.sys.Fs.read_text(logp.clone()) ?? ""
             assert log.contains("bg-hello")
             assert log.contains("bg-err")
         }
@@ -67,7 +67,7 @@ test "bash output over limit truncates with full output path" {
             assert r.contains("full_output_path")
             let fp = arg_str(r.clone(), "full_output_path") ?? ""
             assert fp.len() > 0u64
-            let full = try { std.sys.Fs.read_text(fp.clone())? } catch { _ => "" }
+            let full = std.sys.Fs.read_text(fp.clone()) ?? ""
             assert full.contains("line-0")
             assert full.contains("line-2999")
         }

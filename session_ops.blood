@@ -55,7 +55,7 @@ pub struct CompactOutcome {
 
 /// Summarizes a session file with the model and replaces it with the system
 /// prompt plus one summary message. Leaves the file untouched on failure.
-pub fn compact_session(spath: str, cfg: LlmConfig, instructions: str) -> CompactOutcome needs { std.sys.Fs, std.sys.Env, http.Client, LlmPump } {
+pub fn compact_session(spath: str, cfg: LlmConfig, instructions: str) -> CompactOutcome needs { std.sys.Fs, LlmPump } {
     let res = CompactOutcome {}
     if spath.len() == 0u64 { return res }
     let msgs = session_load(spath.clone())
@@ -87,7 +87,7 @@ pub fn compact_session(spath: str, cfg: LlmConfig, instructions: str) -> Compact
     std.text.push(mut user_prompt, clip_middle(transcript.clone(), 200000u64))
     let m = json_escape(cfg.model.clone())
     let mt = std.text.show(cfg.max_tokens)
-    let sp = json_escape(sys_prompt.clone())
+    let sp = json_escape(sys_prompt)
     let up = json_escape(user_prompt.clone())
     let body = "{\"model\":${m},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":${mt},\"messages\":[{\"role\":\"system\",\"content\":${sp}},{\"role\":\"user\",\"content\":${up}}]}"
     let summary = ""
@@ -106,6 +106,9 @@ pub fn compact_session(spath: str, cfg: LlmConfig, instructions: str) -> Compact
     }
     let summary_msg = "以下是此前对话的压缩摘要（更早的对话已压缩，请基于此继续）：\n\n${sum_text}"
     new_msgs.push("{\"role\":\"user\",\"content\":${json_escape(summary_msg.clone())}}")
+    // Keep the pre-compaction transcript for the UI in a sidecar file; the
+    // model only ever sees the compacted session above.
+    if !session_archive_append(spath.clone(), msgs.clone()) { return res }
     if !session_save(spath.clone(), new_msgs) { return res }
     res.ok = true
     res.summary = sum_text.clone()
@@ -141,7 +144,7 @@ pub fn goto_turn(spath: str, sid: str, n: u64, fork: bool) -> TurnOutcome needs 
         i += 1u64
     }
     let dir = session_dir()
-    if dir.len() > 0u64 { let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false } }
+    if dir.len() > 0u64 { let _ = std.sys.Fs.make_dir_all(dir.clone()) ?? () }
     if fork {
         let nid = session_new_id()
         let np = session_path(dir.clone(), nid.clone())

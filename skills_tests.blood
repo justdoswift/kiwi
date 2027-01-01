@@ -47,10 +47,10 @@ test "symlinked skill directories are discovered" {
             let links = "${root}/links"
             let _ = std.sys.Fs.make_dir_all(links.clone())?
             let c = std.sys.command("/bin/ln")
-            std.sys.arg(mut c, "-s".clone())
+            std.sys.arg(mut c, "-s")
             std.sys.arg(mut c, real.clone())
             std.sys.arg(mut c, "${links}/bosskill".clone())
-            let o = try { std.sys.Process.run_status(c)? } catch { _ => assert false }
+            let _o = try { std.sys.Process.run_status(c)? } catch { _ => assert false }
             std.sys.Env.TestControl.set("KIWI_SKILLS_DIR", links.clone())
             let infos = list_skills(root.clone())
             assert infos.len() == 1u64

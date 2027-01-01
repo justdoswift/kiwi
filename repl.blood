@@ -4,11 +4,11 @@ namespace kiwi
 /// session, stream the reply to stdout, repeat until /exit or EOF.
 pub fn repl_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
     let _ = try { std.sys.Stdio.write_out("${version_text()} - interactive session ${sid}\n")?; true } catch { _ => false }
-    let _ = try { std.sys.Stdio.write_out("type /exit or Ctrl-D to quit\n")?; true } catch { _ => false }
+    let _ = std.sys.Stdio.write_out("type /exit or Ctrl-D to quit\n") ?? ()
     let pending = ""
     let running = true
     while running {
-        let _ = try { std.sys.Stdio.write_out("\nyou> ")?; true } catch { _ => false }
+        let _ = std.sys.Stdio.write_out("\nyou> ") ?? ()
         let line = ""
         let got = false
         while !got {
@@ -23,7 +23,7 @@ pub fn repl_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 nee
                 got = true
             } else {
                 let b = std.bytes.Bytes.new()
-                let n = try { std.sys.Stdio.read_in(mut b)? } catch { _ => 0u64 }
+                let n = std.sys.Stdio.read_in(mut b) ?? 0u64
                 if n == 0u64 { running = false; break }
                 let chunk = b.to_str() ?? ""
                 std.text.push(mut pending, chunk.clone())
@@ -33,17 +33,17 @@ pub fn repl_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 nee
         let t = std.text.trim(line.clone())
         if t.len() == 0u64 { continue }
         if t == "/exit" || t == "/quit" { break }
-        let _ = try { std.sys.Stdio.write_out("")?; true } catch { _ => false }
-        let out = run_agent_ex_sink(cfg.clone(), t.clone(), max_turns, 0u64, spath.clone(), |kind: str, data: str| -> bool {
+        let _ = std.sys.Stdio.write_out("") ?? ()
+        let out = run_agent_ex_sink(cfg, t, max_turns, 0u64, spath, |kind: str, data: str| -> bool {
             if kind == "text.delta" {
-                let _ = try { std.sys.Stdio.write_out(data.clone())?; true } catch { _ => false }
+                let _ = std.sys.Stdio.write_out(data.clone()) ?? ()
             } else if kind == "content.end" {
-                let _ = try { std.sys.Stdio.write_out("\n")?; true } catch { _ => false }
+                let _ = std.sys.Stdio.write_out("\n") ?? ()
             }
             true
         })?
         if out.len() > 0u64 {
-            let _ = try { std.sys.Stdio.write_out("\n")?; true } catch { _ => false }
+            let _ = std.sys.Stdio.write_out("\n") ?? ()
         }
     }
     0u8

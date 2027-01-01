@@ -19,7 +19,7 @@ test "version and help text" {
 test "web_fetch passes url and flags to blood-search" {
     provide { std.sys.Host } {
         provide { std.sys.Env.Test } {
-            std.sys.Env.TestControl.set("KIWI_BLOOD_SEARCH", "/bin/echo".clone())
+            std.sys.Env.TestControl.set("KIWI_BLOOD_SEARCH", "/bin/echo")
             let r = tool_web_fetch("{\"url\":\"https://example.com\",\"max_chars\":800}")
             assert r.contains("\"output\"")
             assert r.contains("fetch https://example.com --max-chars=800")
@@ -30,10 +30,10 @@ test "web_fetch passes url and flags to blood-search" {
 test "web_fetch rejects bad url and missing url" {
     provide { std.sys.Host } {
         provide { std.sys.Env.Test } {
-            std.sys.Env.TestControl.set("KIWI_BLOOD_SEARCH", "/bin/echo".clone())
+            std.sys.Env.TestControl.set("KIWI_BLOOD_SEARCH", "/bin/echo")
             assert tool_web_fetch("{}").contains("missing url")
             assert tool_web_fetch("{\"url\":\"ftp://x\"}").contains("http(s)")
-            std.sys.Env.TestControl.set("KIWI_BLOOD_SEARCH", "/nonexistent/blood-search".clone())
+            std.sys.Env.TestControl.set("KIWI_BLOOD_SEARCH", "/nonexistent/blood-search")
             let bad = tool_web_fetch("{\"url\":\"https://example.com\"}")
             assert bad.contains("\"is_error\":true")
         }
@@ -80,7 +80,7 @@ test "agent persists a session and resumes it" {
         let spath = std.test.TempDir.join(t, "sess.jsonl")?
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
-            std.sys.Env.TestControl.set("KIWI_STREAM", "0".clone())
+            std.sys.Env.TestControl.set("KIWI_STREAM", "0")
             provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
                 let body = ""
                 std.text.push(mut body, cli_sse_line(r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"first answer"}}]}"#))

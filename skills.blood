@@ -124,13 +124,13 @@ pub fn parse_skill_frontmatter(text: str, path: str) -> SkillInfo {
 /// Walks one skills root recursively (depth-limited) looking for SKILL.md files.
 priv fn scan_skill_root(dir: str, depth: u64, mut out: Vec<SkillInfo>, mut seen: Vec<str>) needs { std.sys.Fs } {
     if depth > 4u64 { return }
-    let entries = try { std.sys.Fs.list(dir.clone())? } catch { _ => { let e: Vec<std.sys.DirEntry> = []; e } }
+    let entries = std.sys.Fs.list(dir.clone()) ?? { let e: Vec<std.sys.DirEntry> = []; e }
     for e in entries {
         let sub = "${dir}/${e.name}"
         let is_dir = e.kind is .Dir || e.kind is .Symlink
         if !is_dir { continue }
         let path = "${sub}/SKILL.md"
-        let text = try { std.sys.Fs.read_text(path.clone())? } catch { _ => "" }
+        let text = std.sys.Fs.read_text(path.clone()) ?? ""
         if text.len() == 0u64 {
             scan_skill_root(sub.clone(), depth + 1u64, mut out, mut seen)
             continue
@@ -243,7 +243,7 @@ pub fn context_files(cwd: str) -> str needs { std.sys.Fs, std.sys.Env } {
     if std.sys.Env.var("HOME") is .Some(h) {
         for name in ["AGENTS.md", ".agents/AGENTS.md", ".kiwi/agent/AGENTS.md"] {
             let p = "${h}/${name}"
-            let ok = try { std.sys.Fs.exists(p.clone())? } catch { _ => false }
+            let ok = std.sys.Fs.exists(p.clone()) ?? false
             if ok {
                 let dup = false
                 for x in seen { if x == p { dup = true } }
@@ -277,7 +277,7 @@ pub fn context_files(cwd: str) -> str needs { std.sys.Fs, std.sys.Env } {
             let d = dirs[k].clone()
             for name in ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"] {
                 let p = "${d}/${name}"
-                let ok = try { std.sys.Fs.exists(p.clone())? } catch { _ => false }
+                let ok = std.sys.Fs.exists(p.clone()) ?? false
                 if ok {
                     let dup = false
                     for x in seen { if x == p { dup = true } }

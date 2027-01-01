@@ -20,3 +20,36 @@ test "compact_tool_messages shrinks old tool results and keeps pairing" {
     assert msgs[5].len() >= before
     assert msgs.len() == 6u64
 }
+
+test "compaction archive keeps transcript visible to the UI" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("kiwi-compact")?
+        defer std.test.TempDir.close_quiet(move t)
+        let p = std.test.TempDir.join(t, "s.jsonl")?
+        let msgs: Vec<str> = [
+            "{\"role\":\"system\",\"content\":\"sys\"}",
+            "{\"role\":\"user\",\"content\":\"first\"}",
+            "{\"role\":\"assistant\",\"content\":\"reply\"}",
+        ]
+        assert session_save(p.clone(), msgs)
+        let compacted: Vec<str> = [
+            "{\"role\":\"system\",\"content\":\"sys\"}",
+            "{\"role\":\"user\",\"content\":\"以下是此前对话的压缩摘要（更早的对话已压缩，请基于此继续）：\\n\\nsum\"}",
+        ]
+        assert session_archive_append(p.clone(), msgs.clone())
+        assert session_save(p.clone(), compacted)
+        let shown = session_load_display(p.clone())
+        assert shown.contains("\"first\"")
+        assert shown.contains("\"reply\"")
+        assert shown.contains("\"role\":\"hint\"")
+        assert !shown.contains("压缩摘要")
+        let page = session_load_page(p.clone(), 0u64, 10u64)
+        assert page.total == 3u64
+        assert page.lines.contains("\"role\":\"hint\"")
+        assert page.lines.contains("\"first\"")
+        let tail = session_load_page(p.clone(), 0u64, 1u64)
+        assert tail.count == 1u64
+        assert tail.lines.contains("上下文已压缩")
+        assert session_load(p.clone()).len() == 2u64
+    }
+}

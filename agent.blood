@@ -157,7 +157,7 @@ priv fn append_session_lines_to_body(mut b: std.bytes.Bytes, path: str, wrote_in
     let line = std.bytes.Bytes.with_capacity(65536u64)
     while true {
         buf.clear()
-        let n = try { std.sys.Fs.read_some(fd, mut buf)? } catch { _ => 0u64 }
+        let n = std.sys.Fs.read_some(fd, mut buf) ?? 0u64
         if n == 0u64 { break }
         let bytes = buf.view_of()
         let i = 0u64
@@ -272,7 +272,7 @@ priv struct EvalInfo {
 priv fn parse_eval(out: str) -> EvalInfo {
     let info = EvalInfo {}
     let c = std.json.Cursor.new(out)
-    let okp = try {
+    let _okp = try {
         if c.opt_bool("ok")? is .Some(v) { info.ok = v }
         if c.opt_str("output")? is .Some(v) { info.output = v }
         if c.opt_str("error")? is .Some(v) { info.error = v }
@@ -366,11 +366,11 @@ pub fn run_agent_ex(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64
     run_agent_ex_sink(cfg, user_prompt, max_turns, depth, session_path, |kind: str, data: str| -> bool {
         if kind == "text.delta" {
             if stream_on {
-                let _ = try { std.sys.Stdio.write_err_bytes(data.clone())?; true } catch { _ => false }
+                let _ = std.sys.Stdio.write_err_bytes(data.clone()) ?? ()
             }
         } else if kind == "content.end" {
             if stream_on {
-                let _ = try { std.sys.Stdio.write_err_bytes("\n")?; true } catch { _ => false }
+                let _ = std.sys.Stdio.write_err_bytes("\n") ?? ()
             }
         }
         true
@@ -385,7 +385,7 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
 
 /// Runs up to 3 subagent tasks concurrently as child kiwi processes (each with its own
 /// QJS runtime and role prompt/thinking/read-only via KIWI_AGENT_ROLE).
-pub fn run_parallel_subagents(cfg: LlmConfig, tasks: Vec<SubTask>, budget_sec: u64, t0_ns: u64) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, Qjs } {
+pub fn run_parallel_subagents(cfg: LlmConfig, tasks: Vec<SubTask>, budget_sec: u64, t0_ns: u64) -> str needs { std.sys.Process, std.sys.Fs, Qjs } {
     if tasks.len() == 0u64 { return "{\"ok\":false,\"error\":\"subagent: tasks is empty\"}" }
     if tasks.len() > 3u64 { return "{\"ok\":false,\"error\":\"subagent: at most 3 parallel tasks are allowed\"}" }
     let i = 0u64
@@ -403,7 +403,7 @@ pub fn run_parallel_subagents(cfg: LlmConfig, tasks: Vec<SubTask>, budget_sec: u
     let stamp = std.perf.now_ns()
     let base = "/tmp/kiwi-sub-${std.text.show(pid)}-${std.text.show(stamp)}"
     let ep = exe_path()
-    let bin = if ep.len() > 0u64 { ep.clone() } else { "kiwi".clone() }
+    let bin = if ep.len() > 0u64 { ep.clone() } else { "kiwi" }
     let cwd = std.sys.Fs.resolve(".") ?? ""
     let remaining_s = if budget_sec > 0u64 {
         let elapsed_s = if t0_ns > 0u64 && std.perf.now_ns() > t0_ns { (std.perf.now_ns() - t0_ns) / 1000000000u64 } else { 0u64 }
@@ -411,6 +411,7 @@ pub fn run_parallel_subagents(cfg: LlmConfig, tasks: Vec<SubTask>, budget_sec: u
     } else { 1200u64 }
     let script = "#!/bin/sh\n"
     if cwd.len() > 0u64 { std.text.push(mut script, "cd ${sh_quote(cwd.clone())}\n") }
+    let cfg_model = cfg.model.clone()
     let j = 0u64
     while j < tasks.len() {
         let t = tasks[j]
@@ -418,22 +419,22 @@ pub fn run_parallel_subagents(cfg: LlmConfig, tasks: Vec<SubTask>, budget_sec: u
         let of = "${base}-${std.text.show(j)}.out"
         let ef = "${base}-${std.text.show(j)}.err"
         let rf = "${base}-${std.text.show(j)}.rc"
-        let _ = try { std.sys.Fs.write(pf.clone(), std.bytes.of_str(t.prompt.clone()))?; true } catch { _ => false }
+        let _ = std.sys.Fs.write(pf.clone(), std.bytes.of_str(t.prompt.clone())) ?? ()
         let role_name = "subagent"
         let role_think = ""
         match subagent_role(t.agent.clone()) {
             .Some(r) => { role_name = r.name.clone(); role_think = r.thinking.clone() }
             .None => { role_name = "subagent" }
         }
-        let model = if t.model.len() > 0u64 { t.model.clone() } else { cfg.model.clone() }
-        let assign = "KIWI_BASE_URL=${sh_quote(cfg.base_url.clone())} KIWI_API_KEY=${sh_quote(cfg.api_key.clone())} KIWI_MODEL=${sh_quote(model.clone())} KIWI_MAX_TOKENS=${std.text.show(cfg.max_tokens)} KIWI_AGENT_ROLE=${sh_quote(role_name.clone())} KIWI_TIME_BUDGET_SEC=${std.text.show(remaining_s)}"
+        let model: view str = if t.model.len() > 0u64 { t.model } else { cfg_model }
+        let assign = "KIWI_BASE_URL=${sh_quote(cfg.base_url)} KIWI_API_KEY=${sh_quote(cfg.api_key)} KIWI_MODEL=${sh_quote(model)} KIWI_MAX_TOKENS=${std.text.show(cfg.max_tokens)} KIWI_AGENT_ROLE=${sh_quote(role_name.clone())} KIWI_TIME_BUDGET_SEC=${std.text.show(remaining_s)}"
         let assign2 = if role_think.len() > 0u64 { "${assign} KIWI_REASONING_EFFORT=${sh_quote(role_think.clone())}" } else { assign.clone() }
-        std.text.push(mut script, "(${assign2} ${sh_quote(bin.clone())} agent \"$(cat ${sh_quote(pf.clone())})\" ${std.text.show(t.max_turns)} > ${sh_quote(of.clone())} 2> ${sh_quote(ef.clone())}; echo $? > ${sh_quote(rf.clone())}) &\n")
+        std.text.push(mut script, "(${assign2} ${sh_quote(bin)} agent \"$(cat ${sh_quote(pf.clone())})\" ${std.text.show(t.max_turns)} > ${sh_quote(of.clone())} 2> ${sh_quote(ef.clone())}; echo $? > ${sh_quote(rf.clone())}) &\n")
         j += 1u64
     }
     std.text.push(mut script, "wait\n")
     let sf = "${base}.sh"
-    let _ = try { std.sys.Fs.write(sf.clone(), std.bytes.of_str(script.clone()))?; true } catch { _ => false }
+    let _ = std.sys.Fs.write(sf.clone(), std.bytes.of_str(script.clone())) ?? ()
     let c = std.sys.command("/bin/sh")
     std.sys.arg(mut c, sf.clone())
     std.sys.timeout(mut c, (remaining_s + 30u64) * 1000000000u64)
@@ -448,10 +449,10 @@ pub fn run_parallel_subagents(cfg: LlmConfig, tasks: Vec<SubTask>, budget_sec: u
         let of = "${base}-${std.text.show(k)}.out"
         let ef = "${base}-${std.text.show(k)}.err"
         let rf = "${base}-${std.text.show(k)}.rc"
-        let rc_text = try { std.sys.Fs.read_text(rf.clone())? } catch { _ => "" }
+        let rc_text = std.sys.Fs.read_text(rf.clone()) ?? ""
         let rc = std.num.parse_u64(std.text.trim(rc_text.clone())) ?? 255u64
-        let out = try { std.sys.Fs.read_text(of.clone())? } catch { _ => "" }
-        let err = try { std.sys.Fs.read_text(ef.clone())? } catch { _ => "" }
+        let out = std.sys.Fs.read_text(of.clone()) ?? ""
+        let err = std.sys.Fs.read_text(ef.clone()) ?? ""
         let ok = rc == 0u64 && !o.timed_out && !std.text.trim(out.clone()).starts_with("error: ")
         if !ok { all_ok = false }
         let shown = if std.text.trim(out.clone()).len() > 0u64 { out.clone() } else { err.clone() }
@@ -500,7 +501,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     }
     let tools_json = if is_sub { "[${codemode_tool_json()}]" } else { tools_json_for(depth) }
     let argv = std.text.join(std.os.args(), " ")
-    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.24\",\"model\":${json_escape(cfg.model.clone())},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
+    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.24\",\"model\":${json_escape(cfg.model)},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
     // History stays on disk: only messages created in this run live in
     // `tail`, and the request body streams the session file directly.
     let resumed_n = if session_path.len() > 0u64 { session_count(session_path.clone()) } else { 0u64 }
@@ -571,7 +572,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
             st_p = poll_steer()
         }
         if compact_at > 0u64 && last_prompt_tokens >= compact_at {
-            let all: Vec<str> = if session_path.len() > 0u64 { session_load(session_path.clone()) } else { [] }
+            let all: Vec<str> = if session_path.len() > 0u64 { session_load(session_path) } else { [] }
             let ci = saved_tail
             while ci < tail.len() { all.push(tail[ci].clone()); ci += 1u64 }
             let before = std.text.join(all, ",").len()
@@ -580,7 +581,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                 let after = std.text.join(all, ",").len()
                 trace_emit(mut tr, "compact", "\"turn\":${std.text.show(turn)},\"compacted\":${std.text.show(n)},\"chars_before\":${std.text.show(before)},\"chars_after\":${std.text.show(after)},\"prompt_tokens\":${std.text.show(last_prompt_tokens)}")
                 if session_path.len() > 0u64 {
-                    let _ = session_save(session_path.clone(), all)
+                    let _ = session_save(session_path, all)
                     resumed_n = all.len()
                     std.Vec.clear(mut tail)
                     saved_tail = 0u64
@@ -633,15 +634,14 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
         while attempt < max_attempts && !got_reply {
             attempt += 1u64
             std.Vec.clear(mut first_seen)
-            let req_t0 = std.perf.now_ns()
             // Built per attempt and moved into the HTTP request, so the body is
             // never held twice; a retry simply rebuilds it.
-            let body = build_request_body_file_bytes(cfg, session_path.clone(), tail, saved_tail, ephemeral, n_steers, tools_json.clone())
+            let body = build_request_body_file_bytes(cfg, session_path, tail, saved_tail, ephemeral, n_steers, tools_json)
             if attempt == 1u64 {
                 trace_emit(mut tr, "turn_start", "\"turn\":${std.text.show(turn)},\"messages\":${std.text.show(resumed_n + tail.len())},\"steers\":${std.text.show(n_steers)},\"request_chars\":${std.text.show(body.len())}")
                 if !on_event("turn.start", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)}") { error_msg = "aborted"; break }
             }
-            trace_emit(mut tr, "request_begin", "\"turn\":${std.text.show(turn)},\"attempt\":${std.text.show(attempt)},\"model\":${json_escape(cfg.model.clone())},\"chars\":${std.text.show(body.len())}")
+            trace_emit(mut tr, "request_begin", "\"turn\":${std.text.show(turn)},\"attempt\":${std.text.show(attempt)},\"model\":${json_escape(cfg.model)},\"chars\":${std.text.show(body.len())}")
             r = try {
                 chat_stream_ev_bytes(cfg, move body, |k: str, d: str| -> bool {
                     if first_seen.len() == 0u64 && (k == "reasoning" || k == "text") {
@@ -722,13 +722,13 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
             }
             if pending_steer.len() > 0u64 {
                 if session_path.len() > 0u64 && saved_tail < tail.len() {
-                    let _ = session_append(session_path.clone(), tail[saved_tail..tail.len()])
+                    let _ = session_append(session_path, tail[saved_tail..tail.len()])
                     saved_tail = tail.len()
                 }
                 continue
             }
             if session_path.len() > 0u64 && saved_tail < tail.len() {
-                let _ = session_append(session_path.clone(), tail[saved_tail..tail.len()])
+                let _ = session_append(session_path, tail[saved_tail..tail.len()])
                 saved_tail = tail.len()
             }
             final = r.content.clone()
@@ -762,7 +762,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
             let out = if tc.name == "codemode" {
                 if qjs is .None {
                     let nh = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return "error: qjs_new failed"
-                    if is_sub && role_read_only(cfg.role.clone()) {
+                    if is_sub && role_read_only(cfg.role) {
                         let _ = eval_js(nh, readonly_patch_js(), 5000u32)?
                     }
                     qjs = Option.Some(nh)
@@ -779,7 +779,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                 let tasks = parse_subagent_tasks(tc.arguments.clone())
                 if tasks.len() > 0u64 {
                     let t_sub = std.perf.now_ns()
-                    let par_out = run_parallel_subagents(cfg.clone(), tasks, budget_sec, t0_ns)
+                    let par_out = run_parallel_subagents(cfg, tasks, budget_sec, t0_ns)
                     let sub_ms = (std.perf.now_ns() - t_sub) / 1000000u64
                     trace_emit(mut tr, "subagent_end", "\"turn\":${std.text.show(turn)},\"parallel\":true,\"duration_ms\":${std.text.show(sub_ms)},\"chars\":${std.text.show(par_out.len())}")
                     par_out
@@ -876,7 +876,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
         trace_emit(mut tr, "turn_end", "\"turn\":${std.text.show(turn)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)}")
         let _ = on_event("turn.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)},\"total_tokens\":${std.text.show(r.total_tokens)},\"reasoning_tokens\":${std.text.show(r.reasoning_tokens)},\"duration_ms\":${std.text.show(r.duration_ms)},\"ttft_ms\":${std.text.show(r.ttft_ms)},\"first_output_ms\":${std.text.show(r.first_output_ms)},\"first_reason_ms\":${std.text.show(r.first_reason_ms)},\"first_text_ms\":${std.text.show(r.first_text_ms)},\"flow_ms\":${std.text.show(r.flow_ms)}")
         if session_path.len() > 0u64 && saved_tail < tail.len() {
-            let _ = session_append(session_path.clone(), tail[saved_tail..tail.len()])
+            let _ = session_append(session_path, tail[saved_tail..tail.len()])
             saved_tail = tail.len()
         }
         // Give the per-request body buffers back between turns of a long run.
@@ -886,7 +886,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     let _ = on_event("run.end", "\"depth\":${std.text.show(depth)},\"turns\":${std.text.show(turn)},\"elapsed_ms\":${std.text.show(elapsed)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"tool_calls\":${std.text.show(total_tool_calls)},\"nested_tool_calls\":${std.text.show(total_nested)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}")
     trace_emit(mut tr, "trace_end", "\"elapsed_ms\":${std.text.show(elapsed)},\"turns\":${std.text.show(turn)},\"requests\":${std.text.show(turn)},\"tool_calls\":${std.text.show(total_tool_calls)},\"nested_tool_calls\":${std.text.show(total_nested)},\"request_ms\":${std.text.show(total_request_ms)},\"tool_ms\":${std.text.show(total_tool_ms)},\"nested_ms\":${std.text.show(total_nested_ms)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}")
     if tr.enabled {
-        let summary = "{\"type\":\"session_summary\",\"mode\":\"agent\",\"trace_file\":${json_escape(tr.path.clone())},\"model\":${json_escape(cfg.model.clone())},\"elapsed_ms\":${std.text.show(elapsed)},\"turns\":${std.text.show(turn)},\"requests\":${std.text.show(turn)},\"tool_calls\":${std.text.show(total_tool_calls)},\"nested_tool_calls\":${std.text.show(total_nested)},\"request_ms\":${std.text.show(total_request_ms)},\"tool_ms\":${std.text.show(total_tool_ms)},\"nested_ms\":${std.text.show(total_nested_ms)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}}\n"
+        let summary = "{\"type\":\"session_summary\",\"mode\":\"agent\",\"trace_file\":${json_escape(tr.path.clone())},\"model\":${json_escape(cfg.model)},\"elapsed_ms\":${std.text.show(elapsed)},\"turns\":${std.text.show(turn)},\"requests\":${std.text.show(turn)},\"tool_calls\":${std.text.show(total_tool_calls)},\"nested_tool_calls\":${std.text.show(total_nested)},\"request_ms\":${std.text.show(total_request_ms)},\"tool_ms\":${std.text.show(total_tool_ms)},\"nested_ms\":${std.text.show(total_nested_ms)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}}\n"
         trace_append_summary(log_dir.clone(), summary)
     }
     if error_msg.len() > 0u64 { return "error: ${error_msg}" }

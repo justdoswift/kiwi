@@ -102,10 +102,10 @@ priv fn output_dir() -> str needs { std.sys.Env } {
 }
 
 priv fn save_full_output(text: str, dir: str, prefix: str) -> str needs { std.sys.Fs } {
-    let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { _ => false }
+    let _ = std.sys.Fs.make_dir_all(dir) ?? ()
     let stamp = std.perf.now_ns()
     let path = "${dir}/${prefix}-${std.text.show(stamp)}.full.log"
-    let ok = try { std.sys.Fs.write(path.clone(), std.bytes.of_str(text.clone()))?; true } catch { _ => false }
+    let ok = try { std.sys.Fs.write(path.clone(), std.bytes.of_str(text.clone()))?; true } catch { std.sys.IoError { .. } => false }
     if ok { path } else { "" }
 }
 
@@ -135,7 +135,7 @@ pub fn tool_bash(args: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.
     }
     if background {
         let dir = output_dir()
-        let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false }
+        let _ = std.sys.Fs.make_dir_all(dir.clone()) ?? ()
         let stamp = std.perf.now_ns()
         let pid0 = std.sys.Process.pid()
         let base = "${dir}/bg-${std.text.show(pid0)}-${std.text.show(stamp)}"
@@ -145,13 +145,12 @@ pub fn tool_bash(args: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.
         let runner_file = "${base}.run"
         let cmd_text = "#!/bin/sh\n${command}\n"
         let runner_text = "#!/bin/sh\n/bin/sh '${cmd_file}' > '${log_file}' 2>&1\necho $$? > '${status_file}'\n"
-        let ok1 = try { std.sys.Fs.write(cmd_file.clone(), std.bytes.of_str(cmd_text))?; true } catch { _ => false }
-        let ok2 = try { std.sys.Fs.write(runner_file.clone(), std.bytes.of_str(runner_text))?; true } catch { _ => false }
+        let ok1 = try { std.sys.Fs.write(cmd_file.clone(), std.bytes.of_str(cmd_text))?; true } catch { std.sys.IoError { .. } => false }
+        let ok2 = try { std.sys.Fs.write(runner_file.clone(), std.bytes.of_str(runner_text))?; true } catch { std.sys.IoError { .. } => false }
         if !ok1 || !ok2 { return err_json("bash: failed to write background job files in ${dir}") }
         let c = std.sys.command("/bin/sh")
         std.sys.arg(mut c, "-c")
         std.sys.arg(mut c, "nohup /bin/sh '${runner_file}' >/dev/null 2>&1 & echo $$!")
-        let fallback = std.sys.Output { status: std.sys.Exit.Code { code: 127u8 }, stdout: "", stderr: "spawn failed", timed_out: false, elapsed_ms: 0 }
         let o = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { kind, .. } => std.sys.Output { status: std.sys.Exit.Code { code: 124u8 }, stdout: "", stderr: "${kind.message()}", timed_out: kind is .TimedOut, elapsed_ms: 0 } }
         let pid = std.text.trim(o.stdout.clone())
         if pid.len() == 0u64 { return err_json("bash: failed to start background job: ${o.stderr}") }
@@ -165,7 +164,6 @@ pub fn tool_bash(args: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.
     std.sys.arg(mut c, "-c")
     std.sys.arg(mut c, command.clone())
     std.sys.timeout(mut c, timeout_ms * 1000000u64)
-    let fallback = std.sys.Output { status: std.sys.Exit.Code { code: 127u8 }, stdout: "", stderr: "spawn failed", timed_out: false, elapsed_ms: 0 }
     let t0 = std.perf.now_ns()
     let o = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { kind, .. } => std.sys.Output { status: std.sys.Exit.Code { code: 124u8 }, stdout: "", stderr: "${kind.message()}", timed_out: kind is .TimedOut, elapsed_ms: 0 } }
     let took_ms = (std.perf.now_ns() - t0) / 1000000u64
@@ -271,13 +269,12 @@ pub fn tool_write(args: str) -> str needs { std.sys.Fs } {
     if path.len() == 0u64 { return err_json("write: missing path") }
     let content = arg_str(args, "content") ?? ""
     let bytes = std.bytes.of_str(content)
-    let n = bytes.len()
-    let ok = try { std.sys.Fs.write(path, bytes)?; true } catch { _ => false }
+    let ok = try { std.sys.Fs.write(path, bytes)?; true } catch { std.sys.IoError { .. } => false }
     if !ok {
         let parent = parent_dir(path)
         if parent.len() > 0u64 {
-            let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { _ => false }
-            let ok2 = try { std.sys.Fs.write(path, std.bytes.of_str(content))?; true } catch { _ => false }
+            let _ = std.sys.Fs.make_dir_all(parent) ?? ()
+            let ok2 = try { std.sys.Fs.write(path, std.bytes.of_str(content))?; true } catch { std.sys.IoError { .. } => false }
             if !ok2 { return err_json("write: failed to write ${path}") }
             return write_ok_json(path.clone(), content.clone())
         }
@@ -338,8 +335,8 @@ pub fn line_similarity(a: str, b: str) -> u64 {
     let mb = bigram_counts(nb.clone())
     let inter = 0u64
     for k in mb.keys_view() {
-        let ca = ma.lookup(k.clone()) ?? 0u64
-        let cb = mb.lookup(k.clone()) ?? 0u64
+        let ca = ma.lookup(k) ?? 0u64
+        let cb = mb.lookup(k) ?? 0u64
         inter += std.num.min(ca, cb)
     }
     let total = (na.len() - 1u64) + (nb.len() - 1u64)
@@ -377,7 +374,7 @@ pub fn edit_failure_hint(path: str, text: str, old: str, reason: str) -> str {
         let best_line = 0u64
         let has_best = false
         for i in 0..lines.len() {
-            let s = line_similarity(wanted.clone(), lines[i].clone())
+            let s = line_similarity(wanted, lines[i])
             if s > best_score { best_score = s; best_line = i; has_best = true }
         }
         if !has_best || best_score < 20u64 {
@@ -386,12 +383,12 @@ pub fn edit_failure_hint(path: str, text: str, old: str, reason: str) -> str {
         let out = "\n[edit hint] old text was not found in ${path}. Closest lines:"
         let shown = 0u64
         for i in 0..lines.len() {
-            let s = line_similarity(wanted.clone(), lines[i].clone())
+            let s = line_similarity(wanted, lines[i])
             if s >= 20u64 && s + 8u64 >= best_score && shown < 3u64 {
                 let ln = std.text.show(i + 1u64)
                 let pct = std.text.show(s)
-                let same = if lines[i].clone() == wanted.clone() { " (100% text match; whitespace/case differs)" } else { "" }
-                std.text.push(mut out, "\n  line ${ln} (${pct}% line match)${same}:\n${snippet_lines(lines.clone(), i, 2u64)}")
+                let same = if lines[i] == wanted { " (100% text match; whitespace/case differs)" } else { "" }
+                std.text.push(mut out, "\n  line ${ln} (${pct}% line match)${same}:\n${snippet_lines(lines, i, 2u64)}")
                 shown += 1u64
             }
         }
@@ -425,7 +422,7 @@ pub fn edit_failure_hint(path: str, text: str, old: str, reason: str) -> str {
         let i = 0u64
         let hits = 0u64
         while i < lines.len() && hits < 10u64 {
-            if lines[i].clone().contains(old.clone()) || std.text.trim(lines[i].clone()) == std.text.trim(old.clone()) {
+            if lines[i].contains(old) || std.text.trim(lines[i]) == std.text.trim(old) {
                 let ln = std.text.show(i + 1u64)
                 std.text.push(mut out, "\n  line ${ln}: ${lines[i]}")
                 hits += 1u64
@@ -489,7 +486,7 @@ pub fn edit_changed_lines(original: str, spans: Vec<(u64, u64, str)>) -> str {
         let old_count = block_line_count(old_block.clone())
         let new_lines = split_block_lines(sp.2.clone())
         let new_count = new_lines.len()
-        let old_s = line_index_at(original.clone(), s)
+        let old_s = line_index_at(original, s)
         let ctx = 3u64
         let from_line = if old_s > ctx { old_s - ctx } else { 0u64 }
         let to_line = std.num.min(lines.len(), old_s + old_count + ctx)
@@ -562,7 +559,7 @@ pub fn tool_edit(args: str) -> str needs { std.sys.Fs } {
         let hit_pos = 0u64
         let scanning = true
         while scanning {
-            let hit = try { text.find_from(e.0.clone(), from)? } catch { NotFound { .. } => break }
+            let hit = try { text.find_from(e.0, from)? } catch { NotFound { .. } => break }
             count += 1u64
             hit_pos = hit
             from = hit + e.0.len()
@@ -597,7 +594,7 @@ pub fn tool_edit(args: str) -> str needs { std.sys.Fs } {
         pos = sp.1
     }
     std.text.push(mut updated, text[pos..text.len()].clone())
-    let ok = try { std.sys.Fs.write(path.clone(), std.bytes.of_str(updated.clone()))?; true } catch { _ => false }
+    let ok = try { std.sys.Fs.write(path.clone(), std.bytes.of_str(updated.clone()))?; true } catch { std.sys.IoError { .. } => false }
     if !ok { return err_json("edit: failed to write ${path}") }
     let snip = edit_changed_lines(text.clone(), spans.clone())
     let plural = if n_edits == 1u64 { "" } else { "s" }
@@ -669,7 +666,7 @@ pub fn tool_search(args: str) -> str needs { std.sys.Fs } {
         for line in lines {
             ln += 1u64
             let hay = if ignore_case { std.text.ascii_lower_str(line.clone()) } else { line.clone() }
-            if hay.contains(pat.clone()) {
+            if hay.contains(pat) {
                 if files_only {
                     hits += 1u64
                     std.text.push(mut out, "${root}\n")
@@ -694,7 +691,7 @@ pub fn tool_search(args: str) -> str needs { std.sys.Fs } {
     let scan_cap = 30000u64
     while dirs.len() > 0u64 && hits < max_hits && more && scanned < scan_cap {
         let dir = dirs.pop() ?? break
-        let entries = try { std.sys.Fs.list(dir)? } catch { _ => { let e: Vec<std.sys.DirEntry> = []; e } }
+        let entries = std.sys.Fs.list(dir) ?? { let e: Vec<std.sys.DirEntry> = []; e }
         for e in entries {
             scanned += 1u64
             if scanned >= scan_cap { break }
@@ -705,8 +702,8 @@ pub fn tool_search(args: str) -> str needs { std.sys.Fs } {
             } else if e.kind is .File {
                 if e.hidden { continue }
                 if glob.len() > 0u64 {
-                    let matched = glob_match(glob.clone(), e.name.clone())
-                    if !matched && glob.contains("/") { matched = glob_match(glob.clone(), full.clone()) }
+                    let matched = glob_match(glob, e.name)
+                    if !matched && glob.contains("/") { matched = glob_match(glob, full) }
                     if !matched { continue }
                 }
                 let fsize = try { std.sys.Fs.stat(full.clone())?.len } catch { _ => 0u64 }
@@ -718,7 +715,7 @@ pub fn tool_search(args: str) -> str needs { std.sys.Fs } {
                 for line in lines {
                     ln += 1u64
                     let hay = if ignore_case { std.text.ascii_lower_str(line.clone()) } else { line.clone() }
-                    if hay.contains(pat.clone()) {
+                    if hay.contains(pat) {
                         if files_only {
                             if !matched_here {
                                 std.text.push(mut out, "${full}\n")
@@ -773,7 +770,7 @@ priv fn blood_search_bin() -> str needs { std.sys.Env, std.sys.Fs } {
         let p = "${h}/.local/bin/blood-search"
         if (try { std.sys.Fs.stat(p.clone())?.len > 0u64 } catch { _ => false }) { return p }
     }
-    "blood-search".clone()
+    "blood-search"
 }
 
 /// Fetch a URL as clean Markdown through blood-search (https://github.com/lkukec22/blood-search).
@@ -790,7 +787,6 @@ pub fn tool_web_fetch(args: str) -> str needs { std.sys.Process, std.sys.Env, st
     std.sys.arg(mut c, "--max-chars=${std.text.show(max_chars)}")
     if find.len() > 0u64 { std.sys.arg(mut c, "--find=${find}") }
     std.sys.timeout(mut c, 45000000000u64)
-    let fallback = std.sys.Output { status: std.sys.Exit.Code { code: 127u8 }, stdout: "", stderr: "spawn failed", timed_out: false, elapsed_ms: 0 }
     let o = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { kind, .. } => std.sys.Output { status: std.sys.Exit.Code { code: 127u8 }, stdout: "", stderr: "${kind.message()}", timed_out: kind is .TimedOut, elapsed_ms: 0 } }
     if o.timed_out { return err_json("web_fetch: timed out after 45s") }
     let code = match o.status {
@@ -804,7 +800,7 @@ pub fn tool_web_fetch(args: str) -> str needs { std.sys.Process, std.sys.Env, st
         return err_json("web_fetch failed (exit ${std.text.show(code)}): ${clip_middle(msg, 500u64)}")
     }
     let text = o.stdout.clone()
-    let trimmed = std.text.trim(text.clone())
+    let trimmed = std.text.trim(text)
     if trimmed.len() == 0u64 { return err_json("web_fetch: empty response for ${url}") }
     "{\"output\":${json_escape(trimmed.clone())},\"chars\":${std.text.show(trimmed.len())},\"url\":${json_escape(url.clone())}}"
 }
@@ -841,7 +837,7 @@ pub fn cua_shot_path(name: str, args: str) -> str {
 }
 
 /// Runs one ego-browser (ego lite) JavaScript round via `ego-browser nodejs -e <script>`.
-pub fn tool_ego_browser(args: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+pub fn tool_ego_browser(args: str) -> str needs { std.sys.Process } {
     let script = arg_str(args, "script") ?? ""
     if std.text.trim(script.clone()).len() == 0u64 { return err_json("ego_browser: script is empty") }
     let c = std.sys.command("ego-browser")
@@ -873,16 +869,16 @@ pub fn tool_ego_browser(args: str) -> str needs { std.sys.Process, std.sys.Env, 
 
 /// Calls one CUA Driver MCP tool through `cua-driver call <tool> <json>`. Image tools
 /// write their screenshot to a deterministic path that the agent loop attaches.
-pub fn tool_cua_driver(name: str, args: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+pub fn tool_cua_driver(name: str, args: str) -> str needs { std.sys.Process, std.sys.Fs } {
     if name.len() <= 17u64 { return err_json("cua_driver: missing tool name") }
     let tool = name[17u64..name.len()].clone()
     let trimmed = std.text.trim(args.clone())
-    let payload = if trimmed.len() == 0u64 { "{}".clone() } else { trimmed.clone() }
+    let payload = if trimmed.len() == 0u64 { "{}" } else { trimmed.clone() }
     let shot = ""
     let image_tool = tool == "get_window_state" || tool == "get_desktop_state"
     if image_tool {
         shot = cua_shot_path(name.clone(), payload.clone())
-        let _ = try { std.sys.Fs.write(shot.clone(), std.bytes.of_str(""))?; true } catch { _ => false }
+        let _ = std.sys.Fs.write(shot.clone(), std.bytes.of_str("")) ?? ()
     }
     let c = std.sys.command("cua-driver")
     std.sys.arg(mut c, "call")

@@ -1,6 +1,7 @@
 namespace kiwi
 
 @repr(transparent)
+@derive(Copy)
 pub struct QjsHandle {
     priv raw: u64
 }
@@ -140,7 +141,7 @@ pub fn help_text() -> str {
 
 fn ensure_session_dir(dir: str) needs { std.sys.Fs } {
     if dir.len() == 0u64 { return }
-    let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false }
+    let _ = std.sys.Fs.make_dir_all(dir.clone()) ?? ()
 }
 
 pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError, std.Malformed, http.ClientError, http.InvalidHeader, http.BadReply } {
@@ -148,12 +149,12 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
     let args: Vec<str> = []
     if raw_args.len() == 0u64 {
         let tty = std.sys.Stdio.is_tty(0)
-        if tty { args.push("repl".clone()) } else { args.push("help".clone()) }
+        if tty { args.push("repl") } else { args.push("help") }
     } else {
         let c0 = raw_args[0].clone()
         let known = c0 == "agent" || c0 == "repl" || c0 == "tui" || c0 == "chat" || c0 == "serve" || c0 == "sessions" || c0 == "skills" || c0 == "js" || c0 == "help" || c0 == "version" || c0 == "--version" || c0 == "-V" || c0 == "--help" || c0 == "-h"
         if !known && !c0.starts_with("-") {
-            args.push("agent".clone())
+            args.push("agent")
             for a in raw_args { args.push(a.clone()) }
         } else {
             for a in raw_args { args.push(a.clone()) }
@@ -170,7 +171,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
     } else if cmd == "sessions" {
         let dir = session_dir()
         let out = ""
-        let names = try { std.sys.Fs.list(dir.clone())? } catch { _ => { let e: Vec<std.sys.DirEntry> = []; e } }
+        let names = std.sys.Fs.list(dir.clone()) ?? { let e: Vec<std.sys.DirEntry> = []; e }
         for e in names {
             if e.name.ends_with(".jsonl") {
                 let p = "${dir}/${e.name}"
@@ -182,7 +183,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
         if out.len() == 0u64 { std.text.push(mut out, "no sessions in ${dir}\n") }
         std.sys.Stdio.write_out(out)?
     } else if cmd == "chat" {
-        let prompt = if args.len() > 1u64 { args[1].clone() } else { "Say hi in 3 words.".clone() }
+        let prompt = if args.len() > 1u64 { args[1].clone() } else { "Say hi in 3 words." }
         provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited } {
             provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
                 provide { LlmPumpLive } {
@@ -364,7 +365,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
             }
             i += 1u64
         }
-        if prompt.len() == 0u64 { prompt = "What is 2+2? Use codemode to compute it.".clone() }
+        if prompt.len() == 0u64 { prompt = "What is 2+2? Use codemode to compute it." }
         let sdir = session_dir()
         ensure_session_dir(sdir.clone())
         let sid = if session_id.len() > 0u64 { session_id.clone() } else { session_new_id() }

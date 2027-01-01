@@ -114,6 +114,7 @@ priv fn tui_style_bold() -> terminal.Style {
     terminal.style_full(terminal.Color.Default, terminal.Color.Default, terminal.ATTR_BOLD)
 }
 
+@derive(Copy)
 priv struct TuiSgr {
     fg: i64 = -1i64
     flags: u64 = 0u64
@@ -481,10 +482,10 @@ priv fn tui_fetch_ctx_total(cfg: LlmConfig) -> u64 needs { http.Client, std.sys.
         if c.opt_field("data")? is .Some(arr) {
             let it = arr
             while it.next_elem()? is .Some(el) {
-                let id = try { el.str_or("id", "")? } catch { _ => "" }
+                let id = el.str_or("id", "") ?? ""
                 if id == cfg.model {
-                    let cw = try { el.u64_or("context_window", 0u64)? } catch { _ => 0u64 }
-                    if cw == 0u64 { cw = try { el.u64_or("context_length", 0u64)? } catch { _ => 0u64 } }
+                    let cw = el.u64_or("context_window", 0u64) ?? 0u64
+                    if cw == 0u64 { cw = el.u64_or("context_length", 0u64) ?? 0u64 }
                     if cw > 0u64 { found = cw }
                 }
             }
@@ -639,7 +640,6 @@ priv fn tui_render(mut s: terminal.Screen, mut h: terminal.Host, mut st: Tui) ne
 // --- agent event handling --------------------------------------------------
 
 priv fn tui_json_str(data: str, key: str) -> str {
-    let wrapped = "${data}"
     let wrapped = "{${data}}"
     let bytes = std.bytes.of_str(wrapped)
     let c = std.json.Cursor.new(bytes)
@@ -681,7 +681,7 @@ priv fn tui_count_nested(data: str) -> (u64, u64, u64, u64, u64) {
         if c.opt_field("nested")? is .Some(arr) {
             let it = arr
             while it.next_elem()? is .Some(el) {
-                let name = try { el.str_or("tool", "")? } catch { _ => "" }
+                let name = el.str_or("tool", "") ?? ""
                 if name == "bash" { cmds += 1u64 }
                 else if name == "read" { reads += 1u64 }
                 else if name == "edit" || name == "write" { edits += 1u64 }
@@ -912,7 +912,7 @@ priv fn tui_add_attachment(mut st: Tui, raw: str, want: u64) needs { std.sys.Fs,
     }
     if want == 0u64 { tui_note(mut st, "不是支持的图片格式（png/jpg/gif/webp/bmp）：${p}"); return }
     if sz > 512u64 * 1024u64 { tui_note(mut st, "文件过大（上限 512KB）：${p}"); return }
-    let txt = try { std.sys.Fs.read_text(p.clone())? } catch { _ => "" }
+    let txt = std.sys.Fs.read_text(p.clone()) ?? ""
     if sz > 0u64 && txt.len() == 0u64 { tui_note(mut st, "无法读取文本文件（可能是二进制）：${p}"); return }
     st.attachments.push(TuiAttachment { kind: 1u64, path: p.clone(), name: tui_basename(p.clone()), chars: txt.len() })
     st.dirty = true
@@ -927,7 +927,7 @@ priv fn tui_paste_clipboard(mut st: Tui) needs { std.sys.Process, std.sys.Fs, st
     std.sys.arg(mut c, "-e")
     std.sys.arg(mut c, script)
     std.sys.timeout(mut c, 20000000000u64)
-    let _ = try { std.sys.Process.run_status(c)?; true } catch { _ => false }
+    let _ = try { std.sys.Process.run_status(c)?; true } catch { std.sys.IoError { .. } => false }
     let sz = try { std.sys.Fs.stat(path.clone())?.len } catch { _ => 0u64 }
     if sz > 0u64 {
         tui_add_attachment(mut st, path.clone(), 0u64)
@@ -935,7 +935,7 @@ priv fn tui_paste_clipboard(mut st: Tui) needs { std.sys.Process, std.sys.Fs, st
     }
     let cp = std.sys.command("/usr/bin/pbpaste")
     std.sys.timeout(mut cp, 3000000000u64)
-    let o = try { std.sys.Process.run_status(cp)? } catch { _ => std.sys.Output { status: std.sys.Exit.Code { code: 1u8 }, stdout: "", stderr: "", timed_out: false, elapsed_ms: 0 } }
+    let o = try { std.sys.Process.run_status(cp)? } catch { std.sys.IoError { .. } => std.sys.Output { status: std.sys.Exit.Code { code: 1u8 }, stdout: "", stderr: "", timed_out: false, elapsed_ms: 0 } }
     if o.stdout.len() > 0u64 { tui_insert_text(mut st, o.stdout.clone()) } else { tui_note(mut st, "剪贴板里没有图片或文本") }
 }
 
@@ -974,7 +974,7 @@ priv fn tui_slash_matches(input: str, dismissed: bool) -> Vec<TuiCmd> {
     let cmds = tui_commands()
     for c in cmds {
         let nm = std.text.ascii_lower_str(c.name.clone())
-        if q.len() == 0u64 || nm.starts_with(q.clone()) {
+        if q.len() == 0u64 || nm.starts_with(q) {
             out.push(TuiCmd { name: c.name.clone(), hint: c.hint.clone(), desc: c.desc.clone() })
         }
     }
@@ -1026,7 +1026,7 @@ priv fn tui_session_when(id: str) -> str needs { std.sys.Process } {
     std.sys.arg(mut c, std.text.show(sec))
     std.sys.arg(mut c, "+%m-%d %H:%M")
     std.sys.timeout(mut c, 2000000000u64)
-    let o = try { std.sys.Process.run_status(c)? } catch { _ => std.sys.Output { status: std.sys.Exit.Code { code: 1u8 }, stdout: "", stderr: "", timed_out: false, elapsed_ms: 0 } }
+    let o = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { .. } => std.sys.Output { status: std.sys.Exit.Code { code: 1u8 }, stdout: "", stderr: "", timed_out: false, elapsed_ms: 0 } }
     std.text.trim(o.stdout.clone())
 }
 
@@ -1100,13 +1100,13 @@ priv fn tui_autocompact_load() -> u64 needs { std.sys.Fs, std.sys.Env } {
 priv fn tui_autocompact_save(pct: u64) needs { std.sys.Fs, std.sys.Env } {
     let p = tui_autocompact_path()
     if p.len() == 0u64 { return }
-    let _ = try { std.sys.Fs.write(p, std.bytes.of_str(std.text.show(pct)))?; true } catch { _ => false }
+    let _ = std.sys.Fs.write(p, std.bytes.of_str(std.text.show(pct))) ?? ()
 }
 
 /// Summarizes the current session with the model and replaces the stored messages
 /// with the system prompt plus one summary message. Returns false when nothing
 /// was compacted (the session file is left untouched).
-priv fn tui_do_compact(mut st: Tui, cfg: LlmConfig, instructions: str) -> bool needs { std.sys.Fs, std.sys.Env, http.Client, LlmPump } {
+priv fn tui_do_compact(mut st: Tui, cfg: LlmConfig, instructions: str) -> bool needs { std.sys.Fs, LlmPump } {
     if st.spath.len() == 0u64 { return false }
     let msgs = session_load(st.spath.clone())
     if msgs.len() == 0u64 { return false }
@@ -1136,7 +1136,7 @@ priv fn tui_do_compact(mut st: Tui, cfg: LlmConfig, instructions: str) -> bool n
     std.text.push(mut user_prompt, clip_middle(transcript.clone(), 200000u64))
     let m = json_escape(cfg.model.clone())
     let mt = std.text.show(cfg.max_tokens)
-    let sp = json_escape(sys_prompt.clone())
+    let sp = json_escape(sys_prompt)
     let up = json_escape(user_prompt.clone())
     let body = "{\"model\":${m},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":${mt},\"messages\":[{\"role\":\"system\",\"content\":${sp}},{\"role\":\"user\",\"content\":${up}}]}"
     let summary = ""
@@ -1188,7 +1188,7 @@ priv fn tui_goto_turn(mut st: Tui, n: u64, fork: bool) -> bool needs { std.sys.F
         i += 1u64
     }
     let dir = session_dir()
-    if dir.len() > 0u64 { let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false } }
+    if dir.len() > 0u64 { let _ = std.sys.Fs.make_dir_all(dir.clone()) ?? () }
     let branch_id = ""
     if fork {
         let nid = session_new_id()
@@ -1259,7 +1259,7 @@ priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs 
             tui_note(mut st, "当前思考强度：${shown}（用法：/thinking <none|low|medium|high|max>）")
             return true
         }
-        let lvl = if arg == "off" { "none".clone() } else { arg.clone() }
+        let lvl = if arg == "off" { "none" } else { arg.clone() }
         if lvl != "none" && lvl != "low" && lvl != "medium" && lvl != "high" && lvl != "max" {
             tui_note(mut st, "用法：/thinking <none|low|medium|high|max>")
             return true
@@ -1301,7 +1301,7 @@ priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs 
         let dir = session_dir()
         st.sid = nsid.clone()
         if dir.len() > 0u64 {
-            let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false }
+            let _ = std.sys.Fs.make_dir_all(dir.clone()) ?? ()
             st.spath = session_path(dir, nsid.clone())
         } else { st.spath = "" }
         st.session_name = ""
@@ -1315,7 +1315,7 @@ priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs 
             std.sys.arg(mut c, "-1t")
             std.sys.arg(mut c, dir.clone())
             std.sys.timeout(mut c, 3000000000u64)
-            let o = try { std.sys.Process.run_status(c)? } catch { _ => std.sys.Output { status: std.sys.Exit.Code { code: 1u8 }, stdout: "", stderr: "", timed_out: false, elapsed_ms: 0 } }
+            let o = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { .. } => std.sys.Output { status: std.sys.Exit.Code { code: 1u8 }, stdout: "", stderr: "", timed_out: false, elapsed_ms: 0 } }
             let listing = std.text.trim(o.stdout.clone())
             std.Vec.clear(mut st.resume_ids)
             if listing.len() == 0u64 {
@@ -1327,9 +1327,9 @@ priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs 
                 if st.resume_ids.len() >= 10u64 { break }
                 let nm = std.text.trim(name_line.clone())
                 if nm.len() == 0u64 || nm.starts_with(".") { continue }
-                let sid_i = tui_strip_jsonl(nm.clone())
-                let p = session_path(dir.clone(), sid_i.clone())
-                let msgs = session_load(p.clone())
+                let sid_i = tui_strip_jsonl(nm)
+                let p = session_path(dir, sid_i)
+                let msgs = session_load(p)
                 let total = msgs.len()
                 if total == 0u64 { continue }
                 let preview = ""
@@ -1347,7 +1347,7 @@ priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs 
                 if preview.len() == 0u64 { preview = "(无文本内容)" }
                 let pv = tui_clip_chars(preview.clone(), 30u64)
                 let when = tui_session_when(sid_i.clone())
-                let nm2 = session_name_get(dir.clone(), sid_i.clone())
+                let nm2 = session_name_get(dir, sid_i)
                 let name_part = if nm2.len() > 0u64 { "${nm2} · " } else { "" }
                 std.text.push(mut out, "\n${std.text.show(st.resume_ids.len() + 1u64)}. ${when} · ${std.text.show(nmsg)} 条 · ${name_part}${pv}")
                 st.resume_ids.push(sid_i.clone())
@@ -1362,7 +1362,7 @@ priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs 
             id = st.resume_ids[num - 1u64].clone()
         }
         let p = session_path(dir.clone(), id.clone())
-        let loaded = session_load(p.clone())
+        let loaded = session_load(p)
         let total = loaded.len()
         if total == 0u64 {
             tui_note(mut st, "找不到会话：${id}（先输入 /resume 查看列表，或用 /resume <序号>）")
@@ -1499,7 +1499,7 @@ priv fn tui_try_slash(mut st: Tui, text: str, mut cfg: LlmConfig) -> bool needs 
         let ctxs = if st.ctx_total > 0u64 { "${std.text.show(st.ctx_used)}/${std.text.show(st.ctx_total)}" } else { "-" }
         let name_line = if st.session_name.len() > 0u64 { "\n名称 ${st.session_name}" } else { "" }
         let ac = if st.autocompact_pct > 0u64 { "${std.text.show(st.autocompact_pct)}%" } else { "关闭" }
-        let th = if st.thinking_level.len() > 0u64 { st.thinking_level.clone() } else { "未设置".clone() }
+        let th = if st.thinking_level.len() > 0u64 { st.thinking_level.clone() } else { "未设置" }
         tui_note(mut st, "会话 ${st.sid}${name_line}\n模型 ${st.model} · 思考强度 ${th}\n轮数 ${std.text.show(st.turns)} · 输出词元 ${std.text.show(st.tokens)} · 上下文 ${ctxs} · 自动压缩 ${ac}")
         return true
     }
@@ -1629,7 +1629,7 @@ priv fn tui_on_event(mut st: Tui, ev: terminal.Event, s: terminal.Screen) needs 
         if code == terminal.KEY_RIGHT {
             if st.cursor < st.input.len() {
                 let n = st.cursor + 1u64
-                while n < st.input.len() && !std.text.is_char_boundary(st.input.clone(), n) { n += 1u64 }
+                while n < st.input.len() && !std.text.is_char_boundary(st.input, n) { n += 1u64 }
                 st.cursor = n
             }
             st.dirty = true
@@ -1805,7 +1805,7 @@ pub fn tui_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 need
                             std.text.push(mut shown_text, " [图片 ${std.text.show(ai)}: ${a.name}]")
                         } else {
                             fi += 1u64
-                            let content = try { std.sys.Fs.read_text(a.path.clone())? } catch { _ => "" }
+                            let content = std.sys.Fs.read_text(a.path.clone()) ?? ""
                             let clipped = clip_middle(content.clone(), 120000u64)
                             std.text.push(mut prompt_text, "\n\n[文件：${a.path}]\n")
                             std.text.push(mut prompt_text, clipped.clone())
@@ -1837,7 +1837,7 @@ pub fn tui_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 need
                     st.dirty = true
                     tui_render(mut s, mut h, mut st)
                     let out = try {
-                        run_agent_ex_sink_att(cur_cfg.clone(), prompt_text.clone(), image_blocks.clone(), max_turns, 0u64, spath_now.clone(), |kind: str, data: str| -> bool {
+                        run_agent_ex_sink_att(cur_cfg.clone(), prompt_text.clone(), image_blocks.clone(), max_turns, 0u64, spath_now, |kind: str, data: str| -> bool {
                             tui_on_agent_event(mut st, kind, data)
                             let pb: [u8; 256] = [0; 256]
                             let got = h.read(std.perf.now_ns(), mut pb)
@@ -1893,7 +1893,7 @@ pub fn tui_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 need
     let _ = terminal.Host.close(move h)
     if st.sid.len() > 0u64 && st.spath.len() > 0u64 && session_load(st.spath.clone()).len() > 0u64 {
         let hint = "\n恢复会话：kiwi tui --continue ${st.sid}\n"
-        let _ = try { std.sys.Stdio.write_out(hint.clone())?; true } catch { _ => false }
+        let _ = std.sys.Stdio.write_out(hint.clone()) ?? ()
     }
     0u8
 }

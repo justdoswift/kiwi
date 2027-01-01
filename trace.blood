@@ -19,11 +19,11 @@ pub fn trace_dir() -> str needs { std.sys.Env } {
 pub fn trace_open(dir: str, mode: str) -> Tracer needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let tr = Tracer {}
     if dir.len() == 0u64 { return tr }
-    let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { _ => false }
+    let _ = std.sys.Fs.make_dir_all(dir) ?? ()
     let wall = std.time.wall_ns()
     let pid = std.sys.Process.pid()
     let path = "${dir}/kiwi-${wall}-${std.text.show(pid)}-${mode}.jsonl"
-    let made = try { std.sys.Fs.write(path, std.bytes.of_str(""))?; true } catch { _ => false }
+    let made = try { std.sys.Fs.write(path, std.bytes.of_str(""))?; true } catch { std.sys.IoError { .. } => false }
     if !made { return tr }
     tr.enabled = true
     tr.path = path

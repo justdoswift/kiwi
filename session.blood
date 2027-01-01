@@ -26,7 +26,7 @@ pub fn session_load(path: str) -> Vec<str> needs { std.sys.Fs } {
     let line = std.bytes.Bytes.with_capacity(65536u64)
     while true {
         buf.clear()
-        let n = try { std.sys.Fs.read_some(fd, mut buf)? } catch { _ => 0u64 }
+        let n = std.sys.Fs.read_some(fd, mut buf) ?? 0u64
         if n == 0u64 { break }
         let bytes = buf.view_of()
         let i = 0u64
@@ -60,7 +60,7 @@ pub fn session_count(path: str) -> u64 needs { std.sys.Fs } {
     let line = std.bytes.Bytes.with_capacity(65536u64)
     while true {
         buf.clear()
-        let n = try { std.sys.Fs.read_some(fd, mut buf)? } catch { _ => 0u64 }
+        let n = std.sys.Fs.read_some(fd, mut buf) ?? 0u64
         if n == 0u64 { break }
         let bytes = buf.view_of()
         let i = 0u64
@@ -110,7 +110,7 @@ pub fn session_scan(path: str) -> SessionScan needs { std.sys.Fs } {
     let last_nl = true
     while true {
         buf.clear()
-        let n = try { std.sys.Fs.read_some(fd, mut buf)? } catch { _ => 0u64 }
+        let n = std.sys.Fs.read_some(fd, mut buf) ?? 0u64
         if n == 0u64 { break }
         total += n
         let bytes = buf.view_of()
@@ -147,7 +147,7 @@ pub fn session_append(path: str, msgs: [str]) -> bool needs { std.sys.Fs } {
         std.sys.Fs.open(path.clone(), std.sys.OpenHow.Append)?
     } catch {
         _ => {
-            let made = try { std.sys.Fs.write(path.clone(), std.bytes.of_str(""))?; true } catch { _ => false }
+            let made = try { std.sys.Fs.write(path.clone(), std.bytes.of_str(""))?; true } catch { std.sys.IoError { .. } => false }
             if !made { return false }
             try { std.sys.Fs.open(path.clone(), std.sys.OpenHow.Append)? } catch { _ => return false }
         }
@@ -159,7 +159,7 @@ pub fn session_append(path: str, msgs: [str]) -> bool needs { std.sys.Fs } {
         batch.push_str(m)
         batch.push_byte(10u8)
     }
-    let wrote = try { std.sys.Fs.write_all(fd, batch.view_of())?; true } catch { _ => false }
+    let wrote = try { std.sys.Fs.write_all(fd, batch.view_of())?; true } catch { std.sys.IoError { .. } => false }
     std.sys.Fs.close_quiet(move fd)
     wrote
 }
@@ -173,7 +173,7 @@ pub fn session_save(path: str, msgs: Vec<str>) -> bool needs { std.sys.Fs } {
         batch.push_str(m)
         batch.push_byte(10u8)
     }
-    let wrote = try { std.sys.Fs.write_all(fd, batch.view_of())?; true } catch { _ => false }
+    let wrote = try { std.sys.Fs.write_all(fd, batch.view_of())?; true } catch { std.sys.IoError { .. } => false }
     std.sys.Fs.close_quiet(move fd)
     wrote
 }
@@ -187,6 +187,52 @@ fn session_display_ok(b: [u8]) -> bool {
     content.len() > 0u64
 }
 
+/// Sidecar file holding the transcript from before a compaction. The model
+/// never reads it; the UI shows it above the compaction marker.
+pub fn session_archive_path(path: str) -> str {
+    "${path}.archive"
+}
+
+fn file_has_bytes(p: str) -> bool needs { std.sys.Fs } {
+    let n = try { std.sys.Fs.stat(p.clone())?.len } catch { _ => 0u64 }
+    n > 0u64
+}
+
+/// Appends the pre-compaction transcript lines to the archive sidecar.
+pub fn session_archive_append(path: str, msgs: Vec<str>) -> bool needs { std.sys.Fs } {
+    let ap = session_archive_path(path.clone())
+    let out = ""
+    let old = session_load(ap.clone())
+    let i = 0u64
+    while i < old.len() {
+        std.text.push(mut out, old[i].clone())
+        std.text.push(mut out, "\n")
+        i += 1u64
+    }
+    let j = 0u64
+    while j < msgs.len() {
+        if json_line_str(msgs[j].clone(), "role") != "system" {
+            std.text.push(mut out, msgs[j].clone())
+            std.text.push(mut out, "\n")
+        }
+        j += 1u64
+    }
+    try { std.sys.Fs.write(ap, std.bytes.of_str(out.clone()))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// The compaction summary is model-facing context, not transcript text: the
+/// UI shows a one-line marker in its place.
+fn summary_hint_line(lb: [u8]) -> str {
+    let c = std.json.Cursor.new(lb)
+    let role = try { c.opt_str("role")? ?? "" } catch { _ => "" }
+    if role != "user" { return "" }
+    let content = try { c.opt_str("content")? ?? "" } catch { _ => "" }
+    if content.starts_with("以下是此前对话的压缩摘要") {
+        return "{\"role\":\"hint\",\"content\":\"上下文已压缩\"}"
+    }
+    ""
+}
+
 /// Pushes the trimmed non-empty display line bytes, or skips it.
 fn push_display_line(mut out: std.bytes.Bytes, line: std.bytes.Bytes, mut sn: u64) -> u64 {
     let lb = line.view_of()
@@ -197,21 +243,16 @@ fn push_display_line(mut out: std.bytes.Bytes, line: std.bytes.Bytes, mut sn: u6
     while e > a && (lb[e - 1u64] == 32u8 || lb[e - 1u64] == 9u8 || lb[e - 1u64] == 13u8) { e -= 1u64 }
     if e > a && session_display_ok(lb[a..e]) {
         if sn > 0u64 { out.push_byte(44u8) }
-        out.push_bytes(lb[a..e])
+        let hint = summary_hint_line(lb[a..e])
+        if hint.len() > 0u64 { out.push_str(hint.clone()) } else { out.push_bytes(lb[a..e]) }
         sn += 1u64
     }
     sn
 }
 
-/// Streams a session file and returns only the user/assistant text lines the
-/// serve client displays, joined with commas. Tool lines can carry multi-MB
-/// base64 images; they are discarded while streaming, so loading a 16MB
-/// session for display no longer reads the whole file into memory.
-pub fn session_load_display(path: str) -> str needs { std.sys.Fs } {
-    // Pre-size from the file size so a large display set is not regrown by
-    // doubling (which briefly holds twice the result).
-    let hint = try { std.sys.Fs.stat(path.clone())?.len } catch { _ => 0u64 }
-    let out = std.bytes.Bytes.with_capacity(hint + 2u64)
+/// Streams one session file and returns its display lines comma-joined.
+fn display_segment(path: str) -> str needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.with_capacity(65536u64)
     let fd = try { std.sys.Fs.open(path.clone(), std.sys.OpenHow.Read)? } catch { _ => return "" }
     defer std.sys.Fs.close_quiet(move fd)
     let buf = std.bytes.Bytes.with_capacity(65536u64)
@@ -219,7 +260,7 @@ pub fn session_load_display(path: str) -> str needs { std.sys.Fs } {
     let sn = 0u64
     while true {
         buf.clear()
-        let n = try { std.sys.Fs.read_some(fd, mut buf)? } catch { _ => 0u64 }
+        let n = std.sys.Fs.read_some(fd, mut buf) ?? 0u64
         if n == 0u64 { break }
         let bytes = buf.view_of()
         let i = 0u64
@@ -238,6 +279,29 @@ pub fn session_load_display(path: str) -> str needs { std.sys.Fs } {
     }
     if line.len() > 0u64 {
         sn = push_display_line(mut out, line, mut sn)
+    }
+    out.into_str() ?? ""
+}
+
+/// Streams a session file and returns only the user/assistant text lines the
+/// serve client displays, joined with commas. Tool lines can carry multi-MB
+/// base64 images; they are discarded while streaming, so loading a 16MB
+/// session for display no longer reads the whole file into memory. The
+/// pre-compaction archive is shown ahead of the live file.
+pub fn session_load_display(path: str) -> str needs { std.sys.Fs } {
+    // Pre-size from the file size so a large display set is not regrown by
+    // doubling (which briefly holds twice the result).
+    let hint = try { std.sys.Fs.stat(path.clone())?.len } catch { _ => 0u64 }
+    let out = std.bytes.Bytes.with_capacity(hint + 2u64)
+    let ap = session_archive_path(path.clone())
+    if file_has_bytes(ap.clone()) {
+        let seg = display_segment(ap)
+        if seg.len() > 0u64 { out.push_str(seg.clone()) }
+    }
+    let seg2 = display_segment(path)
+    if seg2.len() > 0u64 {
+        if out.len() > 0u64 { out.push_byte(44u8) }
+        out.push_str(seg2.clone())
     }
     out.into_str() ?? ""
 }
@@ -269,8 +333,13 @@ priv fn page_push_line(move r: Vec<str>, n_in: u64, lb: std.bytes.Bytes, keep: u
     let e = z
     while e > a && (v[e - 1u64] == 32u8 || v[e - 1u64] == 9u8 || v[e - 1u64] == 13u8) { e -= 1u64 }
     if e > a && session_display_ok(v[a..e]) {
-        let s = std.text.from_utf8_slice(v[a..e]) ?? ""
-        r.push(s)
+        let hint = summary_hint_line(v[a..e])
+        if hint.len() > 0u64 {
+            r.push(hint.clone())
+        } else {
+            let s = std.text.from_utf8_slice(v[a..e]) ?? ""
+            r.push(s)
+        }
         n += 1u64
         if r.len() > keep + 128u64 {
             let drop = r.len() - keep
@@ -283,19 +352,14 @@ priv fn page_push_line(move r: Vec<str>, n_in: u64, lb: std.bytes.Bytes, keep: u
     (r, n)
 }
 
-pub fn session_load_page(path: str, offset: u64, limit: u64) -> SessionPage needs { std.sys.Fs } {
-    let pg = SessionPage {}
-    if limit == 0u64 { return pg }
-    let keep = offset + limit
-    let ring: Vec<str> = []
-    let sn = 0u64
-    let fd = try { std.sys.Fs.open(path.clone(), std.sys.OpenHow.Read)? } catch { _ => return pg }
+fn page_stream_file(path: str, mut ring: Vec<str>, mut sn: u64, keep: u64) -> u64 needs { std.sys.Fs } {
+    let fd = try { std.sys.Fs.open(path.clone(), std.sys.OpenHow.Read)? } catch { _ => return sn }
     defer std.sys.Fs.close_quiet(move fd)
     let buf = std.bytes.Bytes.with_capacity(65536u64)
     let line = std.bytes.Bytes.with_capacity(65536u64)
     while true {
         buf.clear()
-        let n = try { std.sys.Fs.read_some(fd, mut buf)? } catch { _ => 0u64 }
+        let n = std.sys.Fs.read_some(fd, mut buf) ?? 0u64
         if n == 0u64 { break }
         let bytes = buf.view_of()
         let i = 0u64
@@ -319,6 +383,20 @@ pub fn session_load_page(path: str, offset: u64, limit: u64) -> SessionPage need
         ring = res.0
         sn = res.1
     }
+    sn
+}
+
+pub fn session_load_page(path: str, offset: u64, limit: u64) -> SessionPage needs { std.sys.Fs } {
+    let pg = SessionPage {}
+    if limit == 0u64 { return pg }
+    let keep = offset + limit
+    let ring: Vec<str> = []
+    let sn = 0u64
+    let ap = session_archive_path(path.clone())
+    if file_has_bytes(ap.clone()) {
+        sn = page_stream_file(ap, mut ring, mut sn, keep)
+    }
+    sn = page_stream_file(path, mut ring, mut sn, keep)
     pg.total = sn
     let k = ring.len()
     let end = if k > offset { k - offset } else { 0u64 }
@@ -366,6 +444,6 @@ pub fn session_name_get(dir: str, id: str) -> str needs { std.sys.Fs } {
 
 pub fn session_name_set(dir: str, id: str, name: str) -> bool needs { std.sys.Fs } {
     if dir.len() == 0u64 || id.len() == 0u64 { return false }
-    let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false }
+    let _ = std.sys.Fs.make_dir_all(dir.clone()) ?? ()
     try { std.sys.Fs.write(session_name_path(dir, id), std.bytes.of_str("${std.text.trim(name.clone())}\n"))?; true } catch { _ => false }
 }

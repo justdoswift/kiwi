@@ -40,7 +40,7 @@ fn valid_session_id(s: str) -> bool {
 
 fn serve_ensure_dir(dir: str) needs { std.sys.Fs } {
     if dir.len() == 0u64 { return }
-    let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false }
+    let _ = std.sys.Fs.make_dir_all(dir.clone()) ?? ()
 }
 
 fn clip_title(t: str) -> str {
@@ -57,6 +57,8 @@ fn title_from_line(line: str) -> str {
     let role = try { c.opt_str("role")? ?? "" } catch { _ => "" }
     if role != "user" { return "" }
     let content = try { c.opt_str("content")? ?? "" } catch { _ => "" }
+    // The compaction summary is model-facing context, never a session title.
+    if content.starts_with("以下是此前对话的压缩摘要") { return "" }
     let t = std.text.trim(content.clone())
     let i = 0u64
     while i < t.len() {
@@ -100,10 +102,10 @@ fn models_array() -> str needs { http.Client, std.sys.Env } {
             if c.opt_field("data")? is .Some(arr) {
                 let it = arr
                 while it.next_elem()? is .Some(el) {
-                    let id = try { el.str_or("id", "")? } catch { _ => "" }
+                    let id = el.str_or("id", "") ?? ""
                     if id.len() > 0u64 && n < 24u64 {
-                        let cw = try { el.u64_or("context_window", 0u64)? } catch { _ => 0u64 }
-                        if cw == 0u64 { cw = try { el.u64_or("context_length", 0u64)? } catch { _ => 0u64 } }
+                        let cw = el.u64_or("context_window", 0u64) ?? 0u64
+                        if cw == 0u64 { cw = el.u64_or("context_length", 0u64) ?? 0u64 }
                         if n > 0u64 { std.text.push(mut out, ",") }
                         n += 1u64
                         std.text.push(mut out, "{\"id\":${json_escape(id)},\"context\":${std.text.show(cw)}}")
@@ -240,17 +242,26 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
         let dir = session_dir()
         let arr = ""
         let n_i = 0u64
-        let names = try { std.sys.Fs.list(dir.clone())? } catch { _ => { let e: Vec<std.sys.DirEntry> = []; e } }
+        let names = std.sys.Fs.list(dir.clone()) ?? { let e: Vec<std.sys.DirEntry> = []; e }
         for e in names {
             if e.name.ends_with(".jsonl") {
                 let p = "${dir}/${e.name}"
                 let scan = session_scan(p.clone())
                 let n = scan.lines
                 let title = session_title_head(scan.head.clone())
+                if title.len() == 0u64 {
+                    // Compacted session: the title comes from the archived
+                    // transcript the UI still shows.
+                    let ap = session_archive_path(p.clone())
+                    if file_has_bytes(ap.clone()) {
+                        let ascan = session_scan(ap)
+                        title = session_title_head(ascan.head.clone())
+                    }
+                }
                 let sid = e.name[0u64..e.name.len() - 6u64].clone()
                 if n_i > 0u64 { std.text.push(mut arr, ",") }
                 n_i += 1u64
-                let sname = session_name_get(dir.clone(), sid.clone())
+                let sname = session_name_get(dir, sid)
                 std.text.push(mut arr, "{\"id\":${json_escape(sid)},\"messages\":${std.text.show(n)},\"title\":${json_escape(title)},\"name\":${json_escape(sname)}}")
             }
         }
@@ -295,7 +306,7 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
         let dir = session_dir()
         let req_name = try { c.opt_str("name")? ?? "" } catch { _ => "" }
         if req_name.len() == 0u64 {
-            let cur = session_name_get(dir.clone(), sid.clone())
+            let cur = session_name_get(dir, sid)
             return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"name\":${json_escape(cur)}}}"
         }
         let okn = session_name_set(dir.clone(), sid.clone(), req_name.clone())
@@ -360,7 +371,7 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
     if method == "autocompact.get" || method == "autocompact.set" {
         let dir = session_dir()
         let apath = if dir.len() > 0u64 { "${dir}.autocompact" } else { "" }
-        let raw_auto = if apath.len() > 0u64 { try { std.sys.Fs.read_text(apath.clone())? } catch { _ => "" } } else { "" }
+        let raw_auto = if apath.len() > 0u64 { std.sys.Fs.read_text(apath.clone()) ?? "" } else { "" }
         // Default 50% when never configured; an explicit 0/off stays off.
         let cur = if std.text.trim(raw_auto.clone()).len() == 0u64 { 50u64 } else { std.num.parse_u64(std.text.trim(raw_auto.clone())) ?? 0u64 }
         if method == "autocompact.get" {
@@ -368,7 +379,7 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
         }
         let val = try { c.opt_u64("pct")? ?? 0u64 } catch { _ => 0u64 }
         if apath.len() > 0u64 {
-            let _ = try { std.sys.Fs.write(apath.clone(), std.bytes.of_str(std.text.show(val)))?; true } catch { _ => false }
+            let _ = std.sys.Fs.write(apath.clone(), std.bytes.of_str(std.text.show(val))) ?? ()
         }
         return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"pct\":${std.text.show(val)}}}"
     }
@@ -425,7 +436,7 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
         let steers: Vec<str> = []
         let out = try { run_agent_ex_sink_att(cfg, prompt, image_blocks, max_turns, 0u64, path.clone(), |kind: str, data: str| -> bool { serve_emit(kind, data); true }, { =>
             let _ = serve_poll_steer(mut steers)
-            if steers.len() > 0u64 { try { steers.remove(0u64)? } catch { _ => "" } } else { "" }
+            if steers.len() > 0u64 { steers.remove(0u64) ?? "" } else { "" }
         })? } catch { _ => "error: agent failed" }
         return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"session\":${json_escape(sid.clone())},\"text\":${json_escape(out.clone())}}}"
     }
