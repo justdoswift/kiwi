@@ -138,6 +138,10 @@ typedef struct {
     int timed_out;
     CallRec *calls;
     size_t ncalls, calls_cap;
+    char *call_buf;
+    size_t call_cap;
+    char *res;
+    size_t res_len;
 } QjsHost;
 
 static int64_t now_ms(void) {
@@ -209,10 +213,11 @@ static JSValue js_call_tool(JSContext *ctx, JSValueConst this_val, int argc, JSV
     if (!name) return JS_EXCEPTION;
     const char *args = argc > 1 ? JS_ToCString(ctx, argv[1]) : "";
     if (!args) { JS_FreeCString(ctx, name); return JS_EXCEPTION; }
-    char *buf = (char *)malloc(1 << 20);
+    if (!h->call_buf) { h->call_cap = 1 << 20; h->call_buf = (char *)malloc(h->call_cap); }
+    char *buf = h->call_buf;
     if (!buf) { JS_FreeCString(ctx, name); JS_FreeCString(ctx, args); return JS_ThrowOutOfMemory(ctx); }
     int64_t t0 = now_ns();
-    int32_t n = blood_tool_call(name, strlen(name), args, strlen(args), buf, 1 << 20);
+    int32_t n = blood_tool_call(name, strlen(name), args, strlen(args), buf, h->call_cap);
     int64_t ms = (now_ns() - t0) / 1000000LL;
     // Time spent waiting on a tool does not count against the JS execution budget:
     // the interrupt handler only sees JS code, so extend the deadline by the wait.
@@ -222,9 +227,8 @@ static JSValue js_call_tool(JSContext *ctx, JSValueConst this_val, int argc, JSV
     calls_push(h, name, args, ms, ok, n >= 0 ? (size_t)n : 0);
     JS_FreeCString(ctx, name);
     JS_FreeCString(ctx, args);
-    if (n < 0) { free(buf); return JS_ThrowInternalError(ctx, "tool bridge failed"); }
+    if (n < 0) { return JS_ThrowInternalError(ctx, "tool bridge failed"); }
     JSValue r = JS_NewStringLen(ctx, buf, (size_t)n);
-    free(buf);
     return r;
 }
 
@@ -283,6 +287,8 @@ void qjs_free(QjsHost *h) {
     calls_reset(h);
     free(h->calls);
     free(h->out);
+    free(h->call_buf);
+    free(h->res);
     free(h);
 }
 
@@ -496,8 +502,7 @@ static void append_syntax_error_json(QjsHost *dst, JSContext *ctx, JSValueConst 
 
 // Evaluate code; writes a JSON object {"ok":bool,"output":str,"error":str} into out.
 // Returns bytes written (excluding NUL) or -1 on internal error.
-int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout_ms,
-                 char *out, size_t out_cap) {
+static int32_t qjs_eval_core(QjsHost *h, const char *code, size_t code_len, uint32_t timeout_ms, char **res_out) {
     h->out_len = 0;
     if (h->out) h->out[0] = 0;
     h->timed_out = 0;
@@ -530,9 +535,7 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
             call_global0(h, "__store_discard");
             JS_FreeValue(h->ctx, orig_exc);
             int32_t n = (int32_t)tmp.out_len;
-            if ((size_t)n + 1 > out_cap) { free(tmp.out); return -1; }
-            memcpy(out, tmp.out, (size_t)n + 1);
-            free(tmp.out);
+            *res_out = tmp.out;
             return n;
         }
     }
@@ -550,9 +553,7 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
         if (msg) JS_FreeCString(h->ctx, msg);
         JS_FreeValue(h->ctx, exc);
         int32_t n = (int32_t)tmp.out_len;
-        if ((size_t)n + 1 > out_cap) { free(tmp.out); return -1; }
-        memcpy(out, tmp.out, (size_t)n + 1);
-        free(tmp.out);
+        *res_out = tmp.out;
         return n;
     }
     // Drain pending jobs (promise resolution).
@@ -566,9 +567,7 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
         out_append(&tmp, "}", 1);
         call_global0(h, "__store_discard");
         int32_t n = (int32_t)tmp.out_len;
-        if ((size_t)n + 1 > out_cap) { free(tmp.out); JS_FreeValue(h->ctx, val); return -1; }
-        memcpy(out, tmp.out, (size_t)n + 1);
-        free(tmp.out);
+        *res_out = tmp.out;
         JS_FreeValue(h->ctx, val);
         return n;
     }
@@ -595,8 +594,36 @@ int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout
     }
     JS_FreeValue(h->ctx, val);
     int32_t n = (int32_t)tmp.out_len;
-    if ((size_t)n + 1 > out_cap) { free(tmp.out); return -1; }
-    memcpy(out, tmp.out, (size_t)n + 1);
-    free(tmp.out);
+    *res_out = tmp.out;
     return n;
+}
+
+// Evaluate code; writes a JSON object {"ok":bool,"output":str,"error":str} into out.
+// Returns bytes written (excluding NUL) or -1 on internal error.
+int32_t qjs_eval(QjsHost *h, const char *code, size_t code_len, uint32_t timeout_ms,
+                 char *out, size_t out_cap) {
+    char *res = NULL;
+    int32_t n = qjs_eval_core(h, code, code_len, timeout_ms, &res);
+    if (n < 0) { free(res); return -1; }
+    if ((size_t)n + 1 > out_cap) { free(res); return -1; }
+    memcpy(out, res, (size_t)n + 1);
+    free(res);
+    return n;
+}
+
+// Evaluate code; keeps the JSON result in the host (h->res) and returns its length, or -1.
+int32_t qjs_eval_buf(QjsHost *h, const char *code, size_t code_len, uint32_t timeout_ms) {
+    char *res = NULL;
+    int32_t n = qjs_eval_core(h, code, code_len, timeout_ms, &res);
+    free(h->res);
+    h->res = res;
+    h->res_len = n >= 0 ? (size_t)n : 0;
+    return n;
+}
+
+// Copy the pending host result into out; returns length or -1 when it does not fit.
+int32_t qjs_eval_copy(QjsHost *h, char *out, size_t out_cap) {
+    if (!h->res || h->res_len + 1 > out_cap) return -1;
+    memcpy(out, h->res, h->res_len + 1);
+    return (int32_t)h->res_len;
 }

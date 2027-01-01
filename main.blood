@@ -9,6 +9,8 @@ extern service Qjs {
     fn qjs_new(mem_bytes: u64, stack_bytes: u64) -> Option<QjsHandle> = "qjs_new"
     fn qjs_free(h: QjsHandle) = "qjs_free"
     fn qjs_eval(h: QjsHandle, code: [u8], timeout_ms: u32, mut out: [u8]) -> i32 = "qjs_eval"
+    fn qjs_eval_buf(h: QjsHandle, code: [u8], timeout_ms: u32) -> i32 = "qjs_eval_buf"
+    fn qjs_eval_copy(h: QjsHandle, mut out: [u8]) -> i32 = "qjs_eval_copy"
     fn blood_exe_path(mut out: [u8]) -> i32 = "blood_exe_path"
     fn blood_stdin_readline(timeout_ms: i32, mut out: [u8]) -> i32 = "blood_stdin_readline"
     fn blood_release_memory() = "blood_release_memory"
@@ -78,13 +80,16 @@ pub fn blood_tool_call(name: [u8], args: [u8], mut out: [u8]) -> i32 {
 }
 
 pub fn eval_js(h: QjsHandle, code: str, timeout_ms: u32) -> str needs { Qjs } fails { std.Malformed } {
-    let bytes = std.bytes.of_str(code)
-    let out = Vec.filled<u8>(65536, 0u8)
-    let n = Qjs.qjs_eval(h, bytes.view_of(), timeout_ms, mut out.items.slice_mut(0, 65536))
+    let n = Qjs.qjs_eval_buf(h, code, timeout_ms)
     if n < 0 {
-        return "{\"ok\":false,\"error\":\"qjs_eval buffer too small or failed\"}"
+        return "{\"ok\":false,\"error\":\"qjs_eval failed\"}"
     }
     let len = n.to_u64()
+    let out = Vec.filled<u8>(len + 1u64, 0u8)
+    let m = Qjs.qjs_eval_copy(h, mut out.items.slice_mut(0, len + 1u64))
+    if m < 0 {
+        return "{\"ok\":false,\"error\":\"qjs_eval copy failed\"}"
+    }
     std.text.from_utf8_slice(out.view_of()[0..len])?
 }
 
