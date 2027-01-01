@@ -55,6 +55,101 @@ test "bash background starts a job and writes status/log" {
     }
 }
 
+
+test "bash background job waited with wait_pid returns log and exit code" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
+            let r = tool_dispatch("bash", r#"{"command":"echo wait-hello; sleep 0.3; echo wait-done","background":true}"#)
+            let pid = arg_u64(r.clone(), "pid") ?? 0u64
+            assert pid > 0u64
+            assert r.contains("wait_pid")
+            let args = "{\"wait_pid\":${std.text.show(pid)},\"timeout_ms\":5000}"
+            let w = tool_dispatch("bash", args)
+            assert w.contains("wait-hello")
+            assert w.contains("wait-done")
+            assert w.contains("\"exit_code\":0")
+            assert w.contains("\"timed_out\":false")
+            assert w.contains("\"waited_ms\":")
+        }
+    }
+}
+
+test "bash wait_pid reports a non-zero exit code" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
+            let r = tool_dispatch("bash", r#"{"command":"echo fail-out; exit 7","background":true}"#)
+            let pid = arg_u64(r.clone(), "pid") ?? 0u64
+            let args = "{\"wait_pid\":${std.text.show(pid)},\"timeout_ms\":5000}"
+            let w = tool_dispatch("bash", args)
+            assert w.contains("fail-out")
+            assert w.contains("\"exit_code\":7")
+            assert w.contains("\"timed_out\":false")
+        }
+    }
+}
+
+test "bash wait_pid times out while running, then succeeds on a second wait" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
+            let r = tool_dispatch("bash", r#"{"command":"sleep 0.6; echo late-done","background":true}"#)
+            let pid = arg_u64(r.clone(), "pid") ?? 0u64
+            let args1 = "{\"wait_pid\":${std.text.show(pid)},\"timeout_ms\":100}"
+            let w1 = tool_dispatch("bash", args1)
+            assert w1.contains("\"timed_out\":true")
+            assert w1.contains("still running")
+            let args2 = "{\"wait_pid\":${std.text.show(pid)},\"timeout_ms\":5000}"
+            let w2 = tool_dispatch("bash", args2)
+            assert w2.contains("late-done")
+            assert w2.contains("\"exit_code\":0")
+            assert w2.contains("\"timed_out\":false")
+        }
+    }
+}
+
+test "prompts require background+wait_pid and batching independent calls" {
+    let b = batching_guidance()
+    assert b.contains("Promise.all")
+    assert b.contains("wait_pid")
+    assert b.contains("background: true")
+    let tg = codemode_tools_guidance()
+    assert tg.contains("wait_pid")
+    assert tg.contains("wait_pid: PID")
+    assert !tg.contains("while kill -0 PID 2>/dev/null; do sleep 2; done; tail -20 log")
+    let sys = system_prompt(0u64)
+    assert sys.contains("wait_pid")
+    assert sys.contains("Promise.all")
+}
+
+test "codemode scenario: background job + other work + wait_pid in one script" {
+    provide { std.sys.Host, Qjs } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            defer Qjs.qjs_free(h)
+            let code = "const b = await tools.bash({command: \"echo bg-scn; sleep 0.3; echo bg-scn-done\", background: true}); const other = await tools.bash({command: \"echo other-work\"}); const w = await tools.bash({wait_pid: b.pid, timeout_ms: 5000}); text(JSON.stringify({pid: b.pid, other: other.output.trim(), out: w.output, code: w.exit_code, timed_out: w.timed_out}));"
+            let r = eval_js(h, code, 10000u32)?
+            assert r.contains("bg-scn-done")
+            assert r.contains("other-work")
+            assert r.contains("\\\"timed_out\\\":false")
+            assert r.contains("\\\"code\\\":0")
+        }
+    }
+}
 test "bash output over limit truncates with full output path" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("kiwi")?

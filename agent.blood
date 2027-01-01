@@ -1,7 +1,7 @@
 namespace kiwi
 
 pub fn codemode_tool_json() -> str {
-    r#"{"type":"function","function":{"name":"codemode","description":"Run JavaScript (async) in a sandboxed QuickJS runtime. Use text(...) to print output. Inside the script you can await tools.bash({command, timeout_ms?, background?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}) or tools.edit({path, edits:[{old,new}]}), tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?}), tools.checklist({todos:[{text,status}]}), tools.web_fetch({url, max_chars?, find?}) to read a URL as clean Markdown, tools.ego_browser({script}) to run one ego-browser (ego lite) JavaScript round for any browser interaction, and tools.mcp__cua_driver__<tool>({...}) for macOS desktop computer use through Cua Driver (e.g. tools.mcp__cua_driver__list_windows({}), tools.mcp__cua_driver__get_window_state({pid, window_id}); screenshots are attached to the tool result). read returns the file text as a string (for image files the image is attached to the tool result so you can see it directly); the other tools return a JSON object. Use store(key, value) / load(key) for small JSON values that must survive between codemode calls. Do many tool calls in one script to save round trips.","parameters":{"type":"object","properties":{"code":{"type":"string","description":"JavaScript source to execute. Use await tools.X(...) for tools and text(...) to produce output."}},"required":["code"]}}}"#
+    r#"{"type":"function","function":{"name":"codemode","description":"Run JavaScript (async) in a sandboxed QuickJS runtime. Use text(...) to print output. Inside the script you can await tools.bash({command, timeout_ms?, background?, wait_pid?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}) or tools.edit({path, edits:[{old,new}]}), tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?}), tools.checklist({todos:[{text,status}]}), tools.web_fetch({url, max_chars?, find?}) to read a URL as clean Markdown, tools.ego_browser({script}) to run one ego-browser (ego lite) JavaScript round for any browser interaction, and tools.mcp__cua_driver__<tool>({...}) for macOS desktop computer use through Cua Driver (e.g. tools.mcp__cua_driver__list_windows({}), tools.mcp__cua_driver__get_window_state({pid, window_id}); screenshots are described to text by the vision model and returned in the tool result). read returns the file text as a string (for image files a vision-model text description of the image is returned, with the original path); the other tools return a JSON object. Use store(key, value) / load(key) for small JSON values that must survive between codemode calls. Do many tool calls in one script to save round trips; start long jobs with background:true and wait once with wait_pid.","parameters":{"type":"object","properties":{"code":{"type":"string","description":"JavaScript source to execute. Use await tools.X(...) for tools and text(...) to produce output."}},"required":["code"]}}}"#
 }
 
 pub fn subagent_tool_json() -> str {
@@ -27,12 +27,12 @@ pub fn system_prompt(budget_sec: u64) -> str {
 
 ## Tools
 
-You have two tools. codemode: run JavaScript (async) in a QuickJS sandbox; inside the script call await tools.bash({command, timeout_ms?, background?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}) or tools.edit({path, edits:[{old,new}]}), tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?}), tools.checklist({todos}), tools.web_fetch({url, max_chars?, find?}). read returns the file text as a string (for image files the image is attached so you can see it directly); the other tools return a JSON object. Use text(...) to report output; store(key, value) / load(key) keep small JSON values across calls. Do many tool calls in one script to save round trips. subagent: delegate a self-contained task to a child agent with fresh context and the same codemode tool; it returns the child's final report.")
+You have two tools. codemode: run JavaScript (async) in a QuickJS sandbox; inside the script call await tools.bash({command, timeout_ms?, background?, wait_pid?}), tools.read({path, offset?, limit?}), tools.write({path, content}), tools.edit({path, old, new}) or tools.edit({path, edits:[{old,new}]}), tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?}), tools.checklist({todos}), tools.web_fetch({url, max_chars?, find?}). read returns the file text as a string (for image files a vision-model text description of the image is returned, with the original path); the other tools return a JSON object. Use text(...) to report output; store(key, value) / load(key) keep small JSON values across calls. Do many tool calls in one script to save round trips. subagent: delegate a self-contained task to a child agent with fresh context and the same codemode tool; it returns the child's final report.")
     std.text.push(mut s, "
 
 ## Rules
 
-- Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.
+- Batch all independent tool calls into one codemode script (Promise.all / Promise.allSettled), chain dependent steps there too, and filter large output instead of issuing many single-call scripts. For long builds/tests use background: true, do other work in the same script, then wait once with tools.bash({wait_pid, timeout_ms}).
 - Be concise in your responses
 - Show file paths clearly when working with files")
     std.text.push(mut s, "
@@ -147,7 +147,214 @@ pub fn build_request_body_bytes(cfg: LlmConfig, msgs: Vec<str>, ephemeral: str, 
     b.into_vec()
 }
 
-priv fn append_session_lines_to_body(mut b: std.bytes.Bytes, path: str, wrote_in: bool) -> (bool, u64) needs { std.sys.Fs } {
+/// Max characters of stored history sent with one request (0/off disables the
+/// window). Models advertise 1M-token windows, but 200k+ tokens of history made
+/// every request wait 5s+ for the first token; ~300k chars is about 100k tokens
+/// for this mixed Chinese/code traffic.
+pub fn env_history_max_chars() -> u64 needs { std.sys.Env } {
+    let raw = std.text.trim(env_or("KIWI_HISTORY_MAX_CHARS", "300000"))
+    if std.text.ascii_lower_str(raw.clone()) == "off" { return 0u64 }
+    std.num.parse_u64(raw) ?? 300000u64
+}
+
+/// Newest images kept at full resolution in a request; older ones are replaced
+/// by a text placeholder in the request copy only.
+pub fn env_image_keep() -> u64 needs { std.sys.Env } {
+    let off = std.text.ascii_lower_str(std.text.trim(env_or("KIWI_IMAGE_PLACEHOLDER", "")))
+    if off == "off" || off == "0" || off == "false" || off == "no" { return 1000000000u64 }
+    std.num.parse_u64(std.text.trim(env_or("KIWI_IMAGE_KEEP", "0"))) ?? 0u64
+}
+
+/// Images are read into text by the vision model before they enter the
+/// conversation (default on; KIWI_IMAGE_DESCRIBE=off falls back to a text
+/// placeholder and sends no base64 at all).
+pub fn env_image_describe() -> bool needs { std.sys.Env } {
+    let v = std.text.ascii_lower_str(std.text.trim(env_or("KIWI_IMAGE_DESCRIBE", "")))
+    !(v == "off" || v == "0" || v == "false" || v == "no")
+}
+
+fn image_describe_prompt(path: str) -> str {
+    "You are describing an image that a coding agent attached to its conversation. Transcribe every visible text, UI label, number, error message and code snippet verbatim; describe the layout, key elements, state and anything relevant to a coding or debugging task. Be detailed but concise (under 500 words). Do not guess facts not visible in the image. Reply with the description only.\n\nImage path: ${path}"
+}
+
+/// Text block appended to a message/tool result for an image: path plus the
+/// vision description (or a clear fallback when no description is available).
+pub fn image_note_text(path: str, desc: str) -> str {
+    let note = "\n\n[Image: ${path}]\n"
+    if desc.len() > 0u64 { std.text.push(mut note, desc.clone()) } else { std.text.push(mut note, "(vision description unavailable; the image file remains at this path)") }
+    note
+}
+
+/// Reads an image file into text with the vision model (default: same model
+/// as the chat; KIWI_VISION_MODEL overrides). Returns "" when disabled,
+/// unreadable, or the model call fails, so callers fall back to a placeholder.
+pub fn describe_image(cfg: LlmConfig, path: str) -> str needs { LlmPump, std.sys.Fs, std.sys.Env } {
+    if !env_image_describe() { return "" }
+    let blk = image_data_block(path.clone())
+    if blk.len() == 0u64 { return "" }
+    let vis = env_or("KIWI_VISION_MODEL", "")
+    let model = if vis.len() > 0u64 { vis.clone() } else { cfg.model.clone() }
+    let vcfg = LlmConfig { base_url: cfg.base_url.clone(), api_key: cfg.api_key.clone(), model: model.clone(), max_tokens: 2048u64, reasoning_effort: "" }
+    let prompt = image_describe_prompt(path.clone())
+    let body = "{\"model\":${json_escape(model)},\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":2048,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${json_escape(prompt)}},${blk}]}]}"
+    let bv = std.bytes.of_str(body)
+    let r = try { chat_stream_ev_bytes(vcfg, move bv, |k: str, d: str| -> bool { true })? } catch { _ => return "" }
+    if r.status != 200u16 { return "" }
+    let out = std.text.trim(r.content.clone())
+    if out.len() == 0u64 { return "" }
+    clip_middle(out.clone(), 4000u64)
+}
+
+priv fn image_block_prefix() -> str {
+    "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:"
+}
+
+/// Byte index of the first occurrence of `needle` in `hay`, or hay.len() when
+/// absent (empty needle also returns hay.len()).
+pub fn find_sub(hay: str, needle: str) -> u64 {
+    let hn = hay.len()
+    let nn = needle.len()
+    if nn == 0u64 || nn > hn { return hn }
+    let i = 0u64
+    while i + nn <= hn {
+        let j = 0u64
+        while j < nn && hay.byte(i + j) == needle.byte(j) { j += 1u64 }
+        if j == nn { return i }
+        i += 1u64
+    }
+    hn
+}
+
+/// Counts base64 image blocks produced by [[image_data_block]] in one line.
+pub fn count_image_blocks(line: str) -> u64 {
+    if !line.contains("\"image_url\"") { return 0u64 }
+    let n = 0u64
+    let rest = line.clone()
+    while true {
+        let pos = find_sub(rest.clone(), image_block_prefix())
+        if pos >= rest.len() { break }
+        let after = pos + image_block_prefix().len()
+        let tail = rest[after..rest.len()]
+        let end = find_sub(tail.clone(), "\"")
+        if end >= tail.len() { break }
+        let consumed = after + end + 3u64
+        if consumed > rest.len() { break }
+        n += 1u64
+        rest = rest[consumed..rest.len()].clone()
+    }
+    n
+}
+
+/// Rewrites one stored message line for a request: image blocks whose global
+/// index (starting at `start_index`) is below `replace_before` become a short
+/// text placeholder; newer images stay intact. The session file is untouched.
+/// Returns the rewritten line and the number of image blocks seen.
+pub fn sanitize_image_line(line: str, start_index: u64, replace_before: u64) -> (str, u64) {
+    if !line.contains("\"image_url\"") { return (line.clone(), 0u64) }
+    let out = ""
+    let rest = line.clone()
+    let seen = start_index
+    while rest.len() > 0u64 {
+        let pos = find_sub(rest.clone(), image_block_prefix())
+        if pos >= rest.len() {
+            std.text.push(mut out, rest.clone())
+            break
+        }
+        let after = pos + image_block_prefix().len()
+        let tail = rest[after..rest.len()]
+        let end = find_sub(tail.clone(), "\"")
+        if end >= tail.len() {
+            std.text.push(mut out, rest[pos..rest.len()])
+            break
+        }
+        let consumed = after + end + 3u64
+        if consumed > rest.len() || rest.byte(after + end + 1u64) != 125u8 || rest.byte(after + end + 2u64) != 125u8 {
+            std.text.push(mut out, rest[pos..rest.len()])
+            break
+        }
+        std.text.push(mut out, rest[0..pos])
+        if seen < replace_before {
+            let url = tail[0..end].clone()
+            let sep = find_sub(url.clone(), ";base64,")
+            let b64len = if sep < url.len() { end - (sep + 8u64) } else { end }
+            let bytes = b64len * 3u64 / 4u64
+            std.text.push(mut out, "{\"type\":\"text\",\"text\":\"<image data URL omitted: ${std.text.show(bytes)} bytes>\"}")
+        } else {
+            std.text.push(mut out, rest[pos..consumed])
+        }
+        rest = rest[consumed..rest.len()].clone()
+        seen += 1u64
+    }
+    (out, seen - start_index)
+}
+
+/// What part of a stored session file a request should include.
+pub struct HistoryPlan {
+    pub cut: u64 = 0u64
+    pub sys_end: u64 = 0u64
+    pub img_total: u64 = 0u64
+    pub chars: u64 = 0u64
+}
+
+/// Scans a session file once to plan the request: total image blocks and, when
+/// `enforce` is set and the history is over `budget` chars, the offset of the
+/// oldest user turn that still fits (keeping the leading system line(s)).
+/// Cutting only at user-turn boundaries keeps assistant/tool pairing valid.
+pub fn plan_history(path: str, budget: u64, enforce: bool) -> HistoryPlan needs { std.sys.Fs } {
+    let plan = HistoryPlan {}
+    if path.len() == 0u64 { return plan }
+    let text = try { std.sys.Fs.read_text(path.clone())? } catch { _ => return plan }
+    let n = text.len()
+    let cands_off: Vec<u64> = []
+    let cands_cum: Vec<u64> = []
+    let cum = 0u64
+    let ls = 0u64
+    let i = 0u64
+    let seen_non_system = false
+    while i <= n {
+        let at_end = i == n
+        if at_end || text.byte(i) == 10u8 {
+            let a = ls
+            let z = i
+            while a < z && (text.byte(a) == 32u8 || text.byte(a) == 9u8 || text.byte(a) == 13u8) { a += 1u64 }
+            while z > a && (text.byte(z - 1u64) == 32u8 || text.byte(z - 1u64) == 9u8 || text.byte(z - 1u64) == 13u8) { z -= 1u64 }
+            if z > a {
+                let line = text[a..z]
+                let is_sys = line.starts_with("{\"role\":\"system\"")
+                if !seen_non_system && is_sys {
+                    plan.sys_end = if at_end { n } else { i + 1u64 }
+                } else {
+                    seen_non_system = true
+                }
+                if line.starts_with("{\"role\":\"user\"") {
+                    cands_off.push(ls)
+                    cands_cum.push(cum)
+                }
+                plan.img_total += count_image_blocks(line)
+                cum += (z - a) + 1u64
+            }
+            ls = i + 1u64
+        }
+        i += 1u64
+    }
+    plan.chars = cum
+    if enforce && cum > budget && cands_off.len() > 0u64 {
+        let chosen = cands_off.len() - 1u64
+        let k = 0u64
+        while k < cands_off.len() {
+            if cum - cands_cum[k] <= budget {
+                chosen = k
+                break
+            }
+            k += 1u64
+        }
+        let off = cands_off[chosen]
+        if off > plan.sys_end { plan.cut = off }
+    }
+    plan
+}
+
+priv fn append_session_lines_to_body(mut b: std.bytes.Bytes, path: str, wrote_in: bool, plan: HistoryPlan, replace_before: u64) -> (bool, u64) needs { std.sys.Fs } {
     let wrote = wrote_in
     let count = 0u64
     if path.len() == 0u64 { return (wrote, count) }
@@ -155,6 +362,9 @@ priv fn append_session_lines_to_body(mut b: std.bytes.Bytes, path: str, wrote_in
     defer std.sys.Fs.close_quiet(move fd)
     let buf = std.bytes.Bytes.with_capacity(65536u64)
     let line = std.bytes.Bytes.with_capacity(65536u64)
+    let abs = 0u64
+    let line_start = 0u64
+    let img_i = 0u64
     while true {
         buf.clear()
         let n = std.sys.Fs.read_some(fd, mut buf) ?? 0u64
@@ -163,7 +373,6 @@ priv fn append_session_lines_to_body(mut b: std.bytes.Bytes, path: str, wrote_in
         let i = 0u64
         while i < n {
             let c = bytes[i]
-            i += 1u64
             if c == 10u8 {
                 if line.len() > 0u64 {
                     let lb = line.view_of()
@@ -173,16 +382,27 @@ priv fn append_session_lines_to_body(mut b: std.bytes.Bytes, path: str, wrote_in
                     let e = z
                     while e > a && (lb[e - 1u64] == 32u8 || lb[e - 1u64] == 9u8 || lb[e - 1u64] == 13u8) { e -= 1u64 }
                     if e > a {
-                        if wrote { b.push_byte(44u8) }
-                        b.push_bytes(lb[a..e])
-                        wrote = true
-                        count += 1u64
+                        let raw = std.text.from_utf8_slice(lb[a..e]) ?? ""
+                        let keep = line_start < plan.sys_end || line_start >= plan.cut
+                        if keep {
+                            let san = sanitize_image_line(raw, img_i, replace_before)
+                            img_i += san.1
+                            if wrote { b.push_byte(44u8) }
+                            b.push_str(san.0)
+                            wrote = true
+                            count += 1u64
+                        } else {
+                            img_i += count_image_blocks(raw)
+                        }
                     }
                 }
                 line.clear()
+                line_start = abs + 1u64
             } else if c != 13u8 {
                 line.push_byte(c)
             }
+            abs += 1u64
+            i += 1u64
         }
     }
     if line.len() > 0u64 {
@@ -193,10 +413,18 @@ priv fn append_session_lines_to_body(mut b: std.bytes.Bytes, path: str, wrote_in
         let e = z
         while e > a && (lb[e - 1u64] == 32u8 || lb[e - 1u64] == 9u8 || lb[e - 1u64] == 13u8) { e -= 1u64 }
         if e > a {
-            if wrote { b.push_byte(44u8) }
-            b.push_bytes(lb[a..e])
-            wrote = true
-            count += 1u64
+            let raw = std.text.from_utf8_slice(lb[a..e]) ?? ""
+            let keep = line_start < plan.sys_end || line_start >= plan.cut
+            if keep {
+                let san = sanitize_image_line(raw, img_i, replace_before)
+                img_i += san.1
+                if wrote { b.push_byte(44u8) }
+                b.push_str(san.0)
+                wrote = true
+                count += 1u64
+            } else {
+                img_i += count_image_blocks(raw)
+            }
         }
     }
     (wrote, count)
@@ -205,8 +433,36 @@ priv fn append_session_lines_to_body(mut b: std.bytes.Bytes, path: str, wrote_in
 /// Builds the request body by streaming the session file's history lines
 /// straight into the body buffer and appending only this run's unsaved tail
 /// messages. A 20MB history is therefore never resident as a second in-memory
-/// copy, and the resulting bytes match [[build_request_body_bytes]] exactly.
+/// copy. Old turns beyond KIWI_HISTORY_MAX_CHARS and all but the newest
+/// KIWI_IMAGE_KEEP images are dropped/replaced in the request copy only, so
+/// the stored session stays complete; with neither limit hit the bytes match
+/// [[build_request_body_bytes]] exactly.
 pub fn build_request_body_file_bytes(cfg: LlmConfig, session_path: str, tail: [str], saved_tail: u64, ephemeral: str, steer_count: u64, tools_json: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } {
+    let max_chars = env_history_max_chars()
+    let enforce_window = max_chars > 0u64
+    let unsaved = if tail.len() > saved_tail { tail.len() - saved_tail } else { 0u64 }
+    let tail_chars = 0u64
+    let i = 0u64
+    while i < unsaved {
+        tail_chars += tail[saved_tail + i].len() + 1u64
+        i += 1u64
+    }
+    let budget = if max_chars > tail_chars { max_chars - tail_chars } else { 0u64 }
+    let plan = if session_path.len() > 0u64 { plan_history(session_path.clone(), budget, enforce_window) } else { HistoryPlan {} }
+    let img_keep = env_image_keep()
+    let tail_imgs = 0u64
+    let j = 0u64
+    while j < unsaved { tail_imgs += count_image_blocks(tail[saved_tail + j].clone()); j += 1u64 }
+    let file_keep = if img_keep > tail_imgs { img_keep - tail_imgs } else { 0u64 }
+    let replace_before = if plan.img_total > file_keep { plan.img_total - file_keep } else { 0u64 }
+    build_request_body_file_bytes_planned(cfg, session_path, tail, saved_tail, ephemeral, steer_count, tools_json, plan, replace_before)
+}
+
+/// Same as [[build_request_body_file_bytes]] but takes a precomputed history
+/// plan so the agent loop can freeze the cut point and image policy for the
+/// whole run: the prompt prefix stays byte-identical between requests of one
+/// run, keeping provider prefix caching effective.
+pub fn build_request_body_file_bytes_planned(cfg: LlmConfig, session_path: str, tail: [str], saved_tail: u64, ephemeral: str, steer_count: u64, tools_json: str, plan: HistoryPlan, replace_before: u64) -> Vec<u8> needs { std.sys.Env, std.sys.Fs } {
     let file_len = if session_path.len() > 0u64 { try { std.sys.Fs.stat(session_path.clone())?.len } catch { _ => 0u64 } } else { 0u64 }
     let unsaved = if tail.len() > saved_tail { tail.len() - saved_tail } else { 0u64 }
     let est = file_len + tools_json.len() + ephemeral.len() + 512u64
@@ -223,7 +479,7 @@ pub fn build_request_body_file_bytes(cfg: LlmConfig, session_path: str, tail: [s
         b.push_str(json_escape(effort))
     }
     b.push_str(",\"messages\":[")
-    let hist = append_session_lines_to_body(mut b, session_path, false)
+    let hist = append_session_lines_to_body(mut b, session_path, false, plan, replace_before)
     let wrote = hist.0
     let file_lines = hist.1
     let total = file_lines + unsaved
@@ -501,7 +757,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     }
     let tools_json = if is_sub { "[${codemode_tool_json()}]" } else { tools_json_for(depth) }
     let argv = std.text.join(std.os.args(), " ")
-    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.26\",\"model\":${json_escape(cfg.model)},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
+    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.27\",\"model\":${json_escape(cfg.model)},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
     // History stays on disk: only messages created in this run live in
     // `tail`, and the request body streams the session file directly.
     let resumed_n = if session_path.len() > 0u64 { session_count(session_path.clone()) } else { 0u64 }
@@ -546,13 +802,20 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     let sent50 = false
     let sent75 = false
     let sent90 = false
-    let compact_at = std.num.parse_u64(env_or("KIWI_COMPACT_AT_TOKENS", "200000")) ?? 200000u64
-    let compact_tool_chars = std.num.parse_u64(env_or("KIWI_COMPACT_TOOL_CHARS", "8000")) ?? 8000u64
+    let compact_at = std.num.parse_u64(env_or("KIWI_COMPACT_AT_TOKENS", "120000")) ?? 120000u64
+    let compact_tool_chars = std.num.parse_u64(env_or("KIWI_COMPACT_TOOL_CHARS", "4000")) ?? 4000u64
     let last_prompt_tokens = 0u64
     let silent_turns = 0u64
     let reminder_on = env_or("KIWI_PROGRESS_REMINDER", "1") != "0"
     let pending_steer: Vec<str> = []
     let first_seen: Vec<str> = []
+    // Freeze the history cut point and legacy-image policy for this run, so
+    // the request prefix does not move between tool turns (cache-friendly).
+    let hist_budget = env_history_max_chars()
+    let hist_enforce = hist_budget > 0u64
+    let img_keep0 = env_image_keep()
+    let frozen_plan = if session_path.len() > 0u64 { plan_history(session_path.clone(), hist_budget, hist_enforce) } else { HistoryPlan {} }
+    let frozen_replace_before = if frozen_plan.img_total > img_keep0 { frozen_plan.img_total - img_keep0 } else { 0u64 }
     // max_turns == 0 means no turn limit (time budget is the guard, as in Sweet).
     while max_turns == 0u64 || turn < max_turns {
         turn += 1u64
@@ -585,6 +848,9 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                     resumed_n = all.len()
                     std.Vec.clear(mut tail)
                     saved_tail = 0u64
+                    // The stored file was rewritten: recompute the frozen plan.
+                    frozen_plan = plan_history(session_path.clone(), hist_budget, hist_enforce)
+                    frozen_replace_before = if frozen_plan.img_total > img_keep0 { frozen_plan.img_total - img_keep0 } else { 0u64 }
                 } else {
                     tail = all
                     saved_tail = 0u64
@@ -636,7 +902,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
             std.Vec.clear(mut first_seen)
             // Built per attempt and moved into the HTTP request, so the body is
             // never held twice; a retry simply rebuilds it.
-            let body = build_request_body_file_bytes(cfg, session_path, tail, saved_tail, ephemeral, n_steers, tools_json)
+            let body = build_request_body_file_bytes_planned(cfg, session_path, tail, saved_tail, ephemeral, n_steers, tools_json, frozen_plan, frozen_replace_before)
             if attempt == 1u64 {
                 trace_emit(mut tr, "turn_start", "\"turn\":${std.text.show(turn)},\"messages\":${std.text.show(resumed_n + tail.len())},\"steers\":${std.text.show(n_steers)},\"request_chars\":${std.text.show(body.len())}")
                 if !on_event("turn.start", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)}") { error_msg = "aborted"; break }
@@ -831,25 +1097,22 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
             let oks = if ei.ok { "true" } else { "false" }
             let esc_err = json_escape(clip_middle(ei.error.clone(), 2000u64))
             let content = if ei.ok || ei.output.len() > 0u64 { ei.output.clone() } else { "{\"ok\":false,\"error\":${esc_err}}" }
-            let clipped = clip_middle(content, 60000u64)
+            let clipped = clip_middle(content.clone(), 60000u64)
             let oc = json_escape(clipped)
             let event_out = if ei.ok { oc.clone() } else { json_escape(clip_middle(ei.output.clone(), 60000u64)) }
             trace_emit(mut tr, "tool_call_end", "\"turn\":${std.text.show(turn)},\"id\":${esc_id},\"name\":${esc_name},\"duration_ms\":${std.text.show(tool_ms)},\"ok\":${oks},\"output_chars\":${std.text.show(ei.output.len())},\"error\":${esc_err},\"nested\":[${nested_str}]")
             if !on_event("tool.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"id\":${esc_id},\"name\":${esc_name},\"ok\":${oks},\"duration_ms\":${std.text.show(tool_ms)},\"output\":${event_out},\"error\":${esc_err},\"nested\":[${nested_str.clone()}]") { error_msg = "aborted"; break }
             let cid = esc_id
-            let img_blocks = ""
+            let img_notes = ""
             let seen_img = ""
             for ci in ei.calls {
                 if ci.name == "read" && ci.ok {
                     let ip = arg_str(ci.args.clone(), "path") ?? ""
                     if ip.len() > 0u64 && image_mime(ip.clone()).len() > 0u64 {
                         if !seen_img.contains(ip.clone()) {
-                            let blk = image_data_block(ip.clone())
-                            if blk.len() > 0u64 {
-                                if img_blocks.len() > 0u64 { std.text.push(mut img_blocks, ",") }
-                                std.text.push(mut img_blocks, blk.clone())
-                                std.text.push(mut seen_img, "${ip}|")
-                            }
+                            let desc = describe_image(cfg.clone(), ip.clone())
+                            std.text.push(mut img_notes, image_note_text(ip.clone(), desc.clone()))
+                            std.text.push(mut seen_img, "${ip}|")
                         }
                     }
                 }
@@ -857,17 +1120,17 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                     let ip = cua_shot_path(ci.name.clone(), ci.args.clone())
                     let flen = try { std.sys.Fs.stat(ip.clone())?.len } catch { _ => 0u64 }
                     if flen > 0u64 && image_mime(ip.clone()).len() > 0u64 && !seen_img.contains(ip.clone()) {
-                        let blk = image_data_block(ip.clone())
-                        if blk.len() > 0u64 {
-                            if img_blocks.len() > 0u64 { std.text.push(mut img_blocks, ",") }
-                            std.text.push(mut img_blocks, blk.clone())
-                            std.text.push(mut seen_img, "${ip}|")
-                        }
+                        let desc = describe_image(cfg.clone(), ip.clone())
+                        std.text.push(mut img_notes, image_note_text(ip.clone(), desc.clone()))
+                        std.text.push(mut seen_img, "${ip}|")
                     }
                 }
             }
-            if img_blocks.len() > 0u64 {
-                tail.push("{\"role\":\"tool\",\"tool_call_id\":${cid},\"content\":[{\"type\":\"text\",\"text\":${oc}},${img_blocks}]}")
+            if img_notes.len() > 0u64 {
+                let with_notes = "${content}${img_notes}"
+                let clipped2 = clip_middle(with_notes, 60000u64)
+                let oc2 = json_escape(clipped2)
+                tail.push("{\"role\":\"tool\",\"tool_call_id\":${cid},\"content\":${oc2}}")
             } else {
                 tail.push("{\"role\":\"tool\",\"tool_call_id\":${cid},\"content\":${oc}}")
             }

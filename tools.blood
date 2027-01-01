@@ -124,15 +124,17 @@ priv fn is_network_command(command: str) -> bool {
     c.contains("curl ") || c.contains("wget ") || c.contains("git clone") || c.contains("git fetch") || c.contains("git pull") || c.contains("git push") || c.contains("npm install") || c.contains("npm i ") || c.contains("pip install") || c.contains("pip3 install") || c.contains("go install") || c.contains("go get") || c.contains("apt-get install") || c.contains("brew install") || c.contains("uv pip install") || c.contains("bun install") || c.contains("pnpm install")
 }
 
-pub fn tool_bash(args: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
-    let command = arg_str(args, "command") ?? ""
-    if command.len() == 0u64 { return err_json("bash: missing command") }
-    let background = arg_bool(args, "background") ?? false
+pub fn tool_bash(args: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let timeout_arg = arg_u64(args, "timeout_ms") ?? 0u64
     if timeout_arg == 0u64 {
         let timeout_s = arg_u64(args, "timeout") ?? 0u64
         if timeout_s > 0u64 { timeout_arg = timeout_s * 1000u64 }
     }
+    let wait_pid = arg_u64(args, "wait_pid") ?? 0u64
+    if wait_pid > 0u64 { return tool_bash_wait(wait_pid, timeout_arg) }
+    let command = arg_str(args, "command") ?? ""
+    if command.len() == 0u64 { return err_json("bash: missing command") }
+    let background = arg_bool(args, "background") ?? false
     if background {
         let dir = output_dir()
         let _ = std.sys.Fs.make_dir_all(dir.clone()) ?? ()
@@ -154,7 +156,12 @@ pub fn tool_bash(args: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.
         let o = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { kind, .. } => std.sys.Output { status: std.sys.Exit.Code { code: 124u8 }, stdout: "", stderr: "${kind.message()}", timed_out: kind is .TimedOut, elapsed_ms: 0 } }
         let pid = std.text.trim(o.stdout.clone())
         if pid.len() == 0u64 { return err_json("bash: failed to start background job: ${o.stderr}") }
-        let text = "started background job pid ${pid}; log: ${log_file}; status: ${status_file}"
+        // Map pid -> log/status paths so tools.bash({wait_pid}) can block once
+        // and return the job's output and exit code.
+        let map_file = "${dir}/bgpid-${pid}.paths"
+        let map_text = "${log_file}\n${status_file}\n"
+        let _ = std.sys.Fs.write(map_file.clone(), std.bytes.of_str(map_text)) ?? ()
+        let text = "started background job pid ${pid}; log: ${log_file}; status: ${status_file}; wait: tools.bash({wait_pid: ${pid}})"
         return "{\"output\":${json_escape(text)},\"background\":true,\"pid\":${pid},\"log_path\":${json_escape(log_file)},\"status_path\":${json_escape(status_file)},\"running\":true}"
     }
     if timeout_arg > 600000u64 { timeout_arg = 600000u64 }
@@ -200,6 +207,73 @@ pub fn tool_bash(args: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.
     let tr = if truncated { "true" } else { "false" }
     let fp = if full_path.len() > 0u64 { ",\"full_output_path\":${json_escape(full_path.clone())}" } else { "" }
     "{\"output\":${json_escape(text)},\"exit_code\":${cs},\"timed_out\":${ts},\"truncated\":${tr}${fp}}"
+}
+
+/// Blocks once until the background job with `pid` finishes (or timeout_ms
+/// elapses), then returns its combined log output and exit code. Replaces
+/// foreground `while kill -0 PID; do sleep N; done` polling loops.
+pub fn tool_bash_wait(pid: u64, timeout_arg: u64) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let dir = output_dir()
+    let pids = std.text.show(pid)
+    let map_file = "${dir}/bgpid-${pids}.paths"
+    let log_file = ""
+    let status_file = ""
+    if try { std.sys.Fs.exists(map_file.clone())? } catch { _ => false } {
+        let raw = std.sys.Fs.read_text(map_file.clone()) ?? ""
+        let lines = std.text.lines(raw.clone())
+        if lines.len() >= 1u64 { log_file = std.text.trim(lines[0].clone()) }
+        if lines.len() >= 2u64 { status_file = std.text.trim(lines[1].clone()) }
+    }
+    let timeout_ms = if timeout_arg > 0u64 { timeout_arg } else { 300000u64 }
+    if timeout_ms > 600000u64 { timeout_ms = 600000u64 }
+    let t0 = std.perf.now_ns()
+    let done = false
+    let timed_out = false
+    while !done && !timed_out {
+        if status_file.len() > 0u64 {
+            if try { std.sys.Fs.exists(status_file.clone())? } catch { _ => false } { done = true }
+        } else {
+            // No mapping (not started by this tool): poll process liveness.
+            let c = std.sys.command("/bin/sh")
+            std.sys.arg(mut c, "-c")
+            std.sys.arg(mut c, "kill -0 ${pids} 2>/dev/null")
+            let alive = try {
+                let o = std.sys.Process.run_status(c)?
+                match o.status {
+                    std.sys.Exit.Code { code } => code.to_u64() == 0u64,
+                    _ => false,
+                }
+            } catch { _ => false }
+            if !alive { done = true }
+        }
+        if !done {
+            if (std.perf.now_ns() - t0) / 1000000u64 >= timeout_ms { timed_out = true } else { std.time.sleep(std.time.millis(50)) }
+        }
+    }
+    let took_ms = (std.perf.now_ns() - t0) / 1000000u64
+    let combined = if log_file.len() > 0u64 { std.sys.Fs.read_text(log_file.clone()) ?? "" } else { "" }
+    let code = if status_file.len() > 0u64 {
+        std.num.parse_u64(std.text.trim(std.sys.Fs.read_text(status_file.clone()) ?? "")) ?? 0u64
+    } else { if timed_out { 124u64 } else { 0u64 } }
+    let max_chars = 12000u64
+    let truncated = combined.len() > max_chars
+    let full_path = if truncated { save_full_output(combined.clone(), output_dir(), "out") } else { "" }
+    let output = truncate_middle(combined, max_chars, full_path.clone())
+    let body = if std.text.trim(output.clone()).len() == 0u64 { "(no output)" } else { output.clone() }
+    let notes = ""
+    if timed_out {
+        std.text.push(mut notes, "[wait timed out after ${std.text.show(timeout_ms / 1000u64)}s; pid ${pids} is still running. Call tools.bash({wait_pid: ${pids}, timeout_ms: ...}) again or check the log later.]")
+    } else if code != 0u64 {
+        std.text.push(mut notes, "[exit code ${std.text.show(code)}]")
+    }
+    if !timed_out && took_ms >= 30000u64 { std.text.push(mut notes, "[waited ${std.text.show(took_ms / 1000u64)}s]") }
+    let text = if notes.len() > 0u64 { "${body}\n${notes}" } else { body.clone() }
+    let cs = std.text.show(code)
+    let ts = if timed_out { "true" } else { "false" }
+    let tr = if truncated { "true" } else { "false" }
+    let fp = if full_path.len() > 0u64 { ",\"full_output_path\":${json_escape(full_path.clone())}" } else { "" }
+    let lp = if log_file.len() > 0u64 { ",\"log_path\":${json_escape(log_file.clone())}" } else { "" }
+    "{\"output\":${json_escape(text)},\"exit_code\":${cs},\"timed_out\":${ts},\"truncated\":${tr},\"pid\":${pids},\"waited_ms\":${std.text.show(took_ms)}${fp}${lp}}"
 }
 
 pub fn image_mime(path: str) -> str {
@@ -914,7 +988,7 @@ pub fn tool_cua_driver(name: str, args: str) -> str needs { std.sys.Process, std
     "{\"output\":${json_escape(clip_middle(out.clone(), 60000u64))},\"screenshot_path\":${esc}}"
 }
 
-pub fn tool_dispatch(name: str, args: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+pub fn tool_dispatch(name: str, args: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     if name == "bash" { return tool_bash(args) }
     if name == "read" { return tool_read(args) }
     if name == "write" { return tool_write(args) }

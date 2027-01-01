@@ -8,7 +8,7 @@ priv fn cli_sse_line(data: str) -> str {
 }
 
 test "version and help text" {
-    assert version_text() == "kiwi 0.0.26"
+    assert version_text() == "kiwi 0.0.27"
     let h = help_text()
     assert h.contains("Usage:")
     assert h.contains("--session")

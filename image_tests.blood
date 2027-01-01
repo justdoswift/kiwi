@@ -1,0 +1,178 @@
+namespace kiwi
+
+priv fn img_sse(data: str) -> str {
+    let s = "data: "
+    std.text.push(mut s, data)
+    std.text.push(mut s, "\n\n")
+    s
+}
+
+priv fn img_request_body(req: http.ClientRequest) -> str {
+    match req.body {
+        .Bytes { data } => std.text.from_utf8_lossy(data.clone()),
+        .Text { data } => data.clone(),
+        .Json { data } => data.clone(),
+        _ => "",
+    }
+}
+
+test "image task: describe_image sends image_url to the vision model and returns text" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+        let t = std.test.TempDir.with_prefix("kiwi-img")?
+        defer std.test.TempDir.close_quiet(move t)
+        let png = std.test.TempDir.join(t, "shot.png")?
+        std.sys.Fs.write(png.clone(), std.bytes.of_str("PNGDATA"))?
+        let body = ""
+        std.text.push(mut body, img_sse(r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"截图里写着 hello 和 OK 按钮"}}]}"#))
+        std.text.push(mut body, img_sse(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":12}}"#))
+        std.text.push(mut body, "data: [DONE]\n\n")
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body)
+        let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "main-model" }
+        let desc = describe_image(cfg, png.clone())
+        assert desc.contains("hello")
+        assert desc.contains("OK 按钮")
+        assert http.ClientStubCtrl.request_count() == 1u64
+        let sent = img_request_body(http.ClientStubCtrl.requests()[0])
+        assert sent.contains("\"image_url\"")
+        assert sent.contains("data:image/png;base64,")
+        assert sent.contains("main-model")
+    }
+}
+
+test "image task: describe_image disabled makes no model call" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("kiwi-img")?
+        defer std.test.TempDir.close_quiet(move t)
+        let png = std.test.TempDir.join(t, "shot.png")?
+        std.sys.Fs.write(png.clone(), std.bytes.of_str("PNGDATA"))?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_IMAGE_DESCRIBE", "off")
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                assert describe_image(cfg, png.clone()) == ""
+                assert http.ClientStubCtrl.request_count() == 0u64
+            }
+        }
+    }
+}
+
+test "image task: describe_image returns empty when the vision call fails" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+        let t = std.test.TempDir.with_prefix("kiwi-img")?
+        defer std.test.TempDir.close_quiet(move t)
+        let png = std.test.TempDir.join(t, "shot.png")?
+        std.sys.Fs.write(png.clone(), std.bytes.of_str("PNGDATA"))?
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 500u16, "{\"error\":\"boom\"}")
+        let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+        assert describe_image(cfg, png.clone()) == ""
+    }
+}
+
+test "image task: agent read(image) becomes a text note, main model gets no base64" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("kiwi-img")?
+        defer std.test.TempDir.close_quiet(move t)
+        let png = std.test.TempDir.join(t, "shot.png")?
+        std.sys.Fs.write(png.clone(), std.bytes.of_str("PNGDATA"))?
+        let logdir = std.test.TempDir.join(t, "logs")?
+        let sdir = std.test.TempDir.join(t, "sessions")?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", logdir.clone())
+            std.sys.Env.TestControl.set("KIWI_SESSION_DIR", sdir.clone())
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                let code = "const r = await tools.read({path: "
+                std.text.push(mut code, json_escape(png.clone()))
+                std.text.push(mut code, "}); text(r);")
+                let args_json = "{\"code\":"
+                std.text.push(mut args_json, json_escape(code.clone()))
+                std.text.push(mut args_json, "}")
+                let chunk = "{\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":"
+                std.text.push(mut chunk, json_escape(args_json.clone()))
+                std.text.push(mut chunk, "}}]}}]}")
+                let body = ""
+                std.text.push(mut body, img_sse(chunk.clone()))
+                std.text.push(mut body, img_sse(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#))
+                std.text.push(mut body, "data: [DONE]\n\n")
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body)
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "main-model" }
+                let _ = run_agent(cfg, "看图", 2u64)?
+                let reqs = http.ClientStubCtrl.requests()
+                assert reqs.len() >= 3u64
+                let first = img_request_body(reqs[0])
+                assert !first.contains("\"image_url\"")
+                let second = img_request_body(reqs[1])
+                assert second.contains("\"image_url\"")
+                let third = img_request_body(reqs[2])
+                assert third.contains("[Image: ")
+                assert third.contains("vision description unavailable")
+                assert !third.contains("\"image_url\"")
+            }
+        }
+    }
+}
+
+test "image task: image_note_text includes path and description or fallback" {
+    let with_desc = image_note_text("/tmp/a.png", "a red box")
+    assert with_desc.contains("[Image: /tmp/a.png]")
+    assert with_desc.contains("a red box")
+    let no_desc = image_note_text("/tmp/b.png", "")
+    assert no_desc.contains("[Image: /tmp/b.png]")
+    assert no_desc.contains("vision description unavailable")
+}
+
+test "image task: sanitize handles two image blocks in one message line" {
+    let img1 = "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}"
+    let img2 = "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,BBBBBBBB\"}}"
+    let line = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two pics\"},${img1},${img2}]}"
+    assert count_image_blocks(line.clone()) == 2u64
+    let san = sanitize_image_line(line.clone(), 0u64, 1u64)
+    assert san.1 == 2u64
+    assert san.0.contains("two pics")
+    assert san.0.contains("omitted: 3 bytes")
+    assert san.0.contains("BBBBBBBB")
+    assert !san.0.contains("AAAA")
+}
+
+test "image task: legacy base64 history is replaced under a frozen plan" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("kiwi-img")?
+        defer std.test.TempDir.close_quiet(move t)
+        let p = std.test.TempDir.join(t, "s.jsonl")?
+        let img = "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}"
+        let msgs: Vec<str> = [
+            "{\"role\":\"system\",\"content\":\"sys\"}",
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"look\"},${img}]}",
+            "{\"role\":\"assistant\",\"content\":\"ok\"}",
+        ]
+        assert session_save(p.clone(), msgs)
+        let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m", max_tokens: 8192u64, reasoning_effort: "" }
+        let plan = plan_history(p.clone(), 300000u64, true)
+        let replace_before = plan.img_total
+        let tail1: Vec<str> = ["{\"role\":\"user\",\"content\":\"next\"}"]
+        let b1 = std.text.from_utf8_lossy(build_request_body_file_bytes_planned(cfg, p.clone(), tail1, 0u64, "", 0u64, "[]", plan, replace_before))
+        assert b1.contains("omitted: 3 bytes")
+        assert !b1.contains("AAAA")
+        assert b1.contains("next")
+        // Session file keeps the original base64 for the UI.
+        let stored = std.text.join(session_load(p.clone()), "\n")
+        assert stored.contains("AAAA")
+    }
+}
+
+test "image task: image_data_block and tool_read handle missing and non-image files" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("kiwi-img")?
+        defer std.test.TempDir.close_quiet(move t)
+        let missing = std.test.TempDir.join(t, "missing.png")?
+        assert image_data_block(missing.clone()) == ""
+        let txt = std.test.TempDir.join(t, "note.txt")?
+        std.sys.Fs.write(txt.clone(), std.bytes.of_str("hello"))?
+        assert image_data_block(txt.clone()) == ""
+        let png = std.test.TempDir.join(t, "tiny.png")?
+        std.sys.Fs.write(png.clone(), std.bytes.of_str("PNGDATA"))?
+        assert image_data_block(png.clone()).contains("data:image/png;base64,")
+        let r = tool_read("{\"path\":\"${png}\"}")
+        assert r.contains("Image ")
+        assert r.contains("image_mime") == false
+    }
+}

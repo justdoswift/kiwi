@@ -77,8 +77,13 @@ export KIWI_TIME_BUDGET_SEC=1200
 | `KIWI_LOG_DIR` | where the trace JSONL and `summary.jsonl` are written (`KIWI_LOG=0` disables) |
 | `KIWI_TIME_BUDGET_SEC` | time budget; adds the time-budget prompt and 50/75/90% reminders |
 | `KIWI_OUTPUT_DIR` | where full bash outputs are saved when truncated (default `/tmp/kiwi-output`) |
-| `KIWI_COMPACT_AT_TOKENS` | compact old tool results when the last prompt exceeded this (default 200000) |
-| `KIWI_COMPACT_TOOL_CHARS` | max chars kept per old tool result when compacting (default 8000) |
+| `KIWI_COMPACT_AT_TOKENS` | compact old tool results when the last prompt exceeded this (default 120000) |
+| `KIWI_COMPACT_TOOL_CHARS` | max chars kept per old tool result when compacting (default 4000) |
+| `KIWI_HISTORY_MAX_CHARS` | max chars of stored history sent per request, cut at user-turn boundaries (default 300000; `off` disables) |
+| `KIWI_IMAGE_DESCRIBE` | `on` (default) / `off` — attached/read images are read into text by the vision model and stored as text, never base64 |
+| `KIWI_VISION_MODEL` | model used to describe images (default: same as `KIWI_MODEL`) |
+| `KIWI_IMAGE_KEEP` | legacy base64 images kept at full resolution per request (default 0); older image blocks become a text placeholder in the request only |
+| `KIWI_IMAGE_PLACEHOLDER` | `off` disables the placeholder rewrite for legacy base64 images |
 | `KIWI_PROGRESS_REMINDER` | `1` (default) / `0` — disable the ephemeral progress reminder system message |
 | `KIWI_RETRY_BASE_MS` | retry backoff base in ms (default 1000; retries transport/429/5xx/empty-stream up to 5 times) |
 | `KIWI_SESSION_DIR` | where agent sessions are saved (default `~/.local/share/kiwi/sessions`) |
@@ -89,8 +94,8 @@ export KIWI_TIME_BUDGET_SEC=1200
 
 ## Tools (inside `codemode`)
 
-- `await tools.bash({command, timeout_ms?, background?})` — `/bin/sh -c`; default timeout 300s (search commands 10s, download/install 30s); output over 12000 chars is truncated on line boundaries (head 1/3 + tail 2/3) and saved to `full_output_path`; `background: true` returns `pid`, `log_path`, `status_path`.
-- `await tools.read({path, offset?, limit?})` — text lines (0-based offset, default limit 2000); image files (png/jpg/gif/webp/bmp) are attached to the tool result as an `image_url` block so the model can see them directly.
+- `await tools.bash({command, timeout_ms?, background?})` — `/bin/sh -c`; default timeout 300s (search commands 10s, download/install 30s); output over 12000 chars is truncated on line boundaries (head 1/3 + tail 2/3) and saved to `full_output_path`; `background: true` returns `pid`, `log_path`, `status_path`; `wait_pid` (with optional `timeout_ms`) blocks once until that background job exits and returns its log output and exit code.
+- `await tools.read({path, offset?, limit?})` — text lines (0-based offset, default limit 2000); image files (png/jpg/gif/webp/bmp) are read into text by the vision model (see `KIWI_IMAGE_DESCRIBE`) and returned with their path.
 - `await tools.write({path, content})` — creates parent dirs if needed.
 - `await tools.edit({path, old, new})` or `{path, edits: [{old, new}, ...]}` — exact replacement, each `old` must match exactly once; failures include a similarity-based hint with candidate lines.
 - `await tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?})` — substring search across files (skips `.git`, `node_modules`, `target`, `build`, hidden files).

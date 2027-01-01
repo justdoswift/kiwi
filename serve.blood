@@ -169,7 +169,7 @@ fn serve_readline(timeout_ms: i32) -> str needs { Qjs } {
 /// Polls stdin without blocking while an agent run is in flight. A
 /// session.steer request is acknowledged at once and its prompt queued as a
 /// user message; ping is answered; anything else is told the process is busy.
-fn serve_poll_steer(mut steers: Vec<str>) -> bool needs { Qjs, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+fn serve_poll_steer(mut steers: Vec<str>, cfg: LlmConfig) -> bool needs { Qjs, std.sys.Stdio, std.sys.Fs, std.sys.Env, LlmPump } {
     let got = false
     let more = true
     while more {
@@ -195,25 +195,18 @@ fn serve_poll_steer(mut steers: Vec<str>) -> bool needs { Qjs, std.sys.Stdio, st
                         serve_write("{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"empty prompt\"}")
                     } else {
                         let imgs = try { c.opt_str("images")? ?? "" } catch { _ => "" }
-                        let image_blocks = ""
+                        let prompt_img = prompt.clone()
                         if imgs.len() > 0u64 {
                             for ip in std.text.lines(imgs.clone()) {
                                 let p = std.text.trim(ip.clone())
                                 if p.len() > 0u64 {
-                                    let blk = image_data_block(p.clone())
-                                    if blk.len() > 0u64 {
-                                        if image_blocks.len() > 0u64 { std.text.push(mut image_blocks, ",") }
-                                        std.text.push(mut image_blocks, blk.clone())
-                                    }
+                                    let desc = describe_image(cfg.clone(), p.clone())
+                                    std.text.push(mut prompt_img, image_note_text(p.clone(), desc.clone()))
                                 }
                             }
                         }
-                        let up = json_escape(prompt.clone())
-                        if image_blocks.len() > 0u64 {
-                            steers.push("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${up}},${image_blocks}]}")
-                        } else {
-                            steers.push("{\"role\":\"user\",\"content\":${up}}")
-                        }
+                        let up = json_escape(prompt_img.clone())
+                        steers.push("{\"role\":\"user\",\"content\":${up}}")
                         serve_write("{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"queued\":true}}")
                         got = true
                     }
@@ -372,8 +365,8 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
         let dir = session_dir()
         let apath = if dir.len() > 0u64 { "${dir}.autocompact" } else { "" }
         let raw_auto = if apath.len() > 0u64 { std.sys.Fs.read_text(apath.clone()) ?? "" } else { "" }
-        // Default 50% when never configured; an explicit 0/off stays off.
-        let cur = if std.text.trim(raw_auto.clone()).len() == 0u64 { 50u64 } else { std.num.parse_u64(std.text.trim(raw_auto.clone())) ?? 0u64 }
+        // Default 15% when never configured; an explicit 0/off stays off.
+        let cur = if std.text.trim(raw_auto.clone()).len() == 0u64 { autocompact_default_pct() } else { std.num.parse_u64(std.text.trim(raw_auto.clone())) ?? 0u64 }
         if method == "autocompact.get" {
             return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"pct\":${std.text.show(cur)}}}"
         }
@@ -420,22 +413,20 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
             reasoning_effort: req_think.clone(),
         }
         let imgs = try { c.opt_str("images")? ?? "" } catch { _ => "" }
-        let image_blocks = ""
+        let prompt_img = prompt.clone()
         if imgs.len() > 0u64 {
             for ip in std.text.lines(imgs.clone()) {
                 let p = std.text.trim(ip.clone())
                 if p.len() > 0u64 {
-                    let blk = image_data_block(p.clone())
-                    if blk.len() > 0u64 {
-                        if image_blocks.len() > 0u64 { std.text.push(mut image_blocks, ",") }
-                        std.text.push(mut image_blocks, blk.clone())
-                    }
+                    let desc = describe_image(cfg.clone(), p.clone())
+                    std.text.push(mut prompt_img, image_note_text(p.clone(), desc.clone()))
                 }
             }
         }
         let steers: Vec<str> = []
-        let out = try { run_agent_ex_sink_att(cfg, prompt, image_blocks, max_turns, 0u64, path.clone(), |kind: str, data: str| -> bool { serve_emit(kind, data); true }, { =>
-            let _ = serve_poll_steer(mut steers)
+        let steer_cfg = cfg.clone()
+        let out = try { run_agent_ex_sink_att(cfg, prompt_img, "", max_turns, 0u64, path.clone(), |kind: str, data: str| -> bool { serve_emit(kind, data); true }, { =>
+            let _ = serve_poll_steer(mut steers, steer_cfg.clone())
             if steers.len() > 0u64 { steers.remove(0u64) ?? "" } else { "" }
         })? } catch { _ => "error: agent failed" }
         return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"session\":${json_escape(sid.clone())},\"text\":${json_escape(out.clone())}}}"

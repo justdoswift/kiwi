@@ -95,11 +95,11 @@ pub fn eval_js(h: QjsHandle, code: str, timeout_ms: u32) -> str needs { Qjs } fa
 }
 
 pub fn version_text() -> str {
-    "kiwi 0.0.26"
+    "kiwi 0.0.27"
 }
 
 pub fn help_text() -> str {
-    let s = "kiwi 0.0.26 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
+    let s = "kiwi 0.0.27 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
     std.text.push(mut s, "Usage:\n")
     std.text.push(mut s, "  kiwi agent [--session <id>] [--resume <id>] [--max-turns N] <prompt> [max_turns]\n")
     std.text.push(mut s, "  kiwi chat <prompt>\n")
@@ -130,7 +130,11 @@ pub fn help_text() -> str {
     std.text.push(mut s, "  KIWI_SESSION_DIR      Session directory (default ~/.local/share/kiwi/sessions)\n")
     std.text.push(mut s, "  KIWI_TIME_BUDGET_SEC  Time budget; adds the budget prompt and 50/75/90% reminders\n")
     std.text.push(mut s, "  KIWI_STREAM           auto (default: stderr is a TTY) | 1 | 0 - stream content deltas to stderr\n  KIWI_MAX_TOKENS       Max completion tokens per request (default 65536)\n  KIWI_REASONING_EFFORT reasoning_effort for the request (none | low | high | max; default unset, sends whatever you pass)\n")
-    std.text.push(mut s, "  KIWI_COMPACT_AT_TOKENS / KIWI_COMPACT_TOOL_CHARS   Context compaction thresholds (200000 / 8000)\n")
+    std.text.push(mut s, "  KIWI_COMPACT_AT_TOKENS / KIWI_COMPACT_TOOL_CHARS   Context compaction thresholds (120000 / 4000)\n")
+    std.text.push(mut s, "  KIWI_HISTORY_MAX_CHARS  Max chars of stored history per request (default 300000; off disables the window)\n")
+    std.text.push(mut s, "  KIWI_IMAGE_DESCRIBE    on (default) | off - read attached/read images into text with the vision model\n")
+    std.text.push(mut s, "  KIWI_VISION_MODEL      Vision model for image descriptions (default: same as KIWI_MODEL)\n")
+    std.text.push(mut s, "  KIWI_IMAGE_KEEP / KIWI_IMAGE_PLACEHOLDER   Legacy base64 images kept per request (default 0); KIWI_IMAGE_PLACEHOLDER=off disables the rewrite\n")
     std.text.push(mut s, "  KIWI_PROGRESS_REMINDER  1 (default) | 0 - disable the ephemeral progress reminder message\n")
     std.text.push(mut s, "  KIWI_RETRY_BASE_MS    Retry backoff base in ms (1000; up to 5 attempts on transport/429/5xx/empty stream)\n")
     std.text.push(mut s, "  KIWI_OUTPUT_DIR       Where truncated bash output is saved (default /tmp/kiwi-output)\n")

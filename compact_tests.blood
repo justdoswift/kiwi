@@ -21,6 +21,136 @@ test "compact_tool_messages shrinks old tool results and keeps pairing" {
     assert msgs.len() == 6u64
 }
 
+test "sanitize_image_line replaces only older image blocks" {
+    let img1 = "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}"
+    let img2 = "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,BBBBBBBB\"}}"
+    let line = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"},${img1},${img2}]}"
+    assert count_image_blocks(line.clone()) == 2u64
+    let san = sanitize_image_line(line.clone(), 0u64, 1u64)
+    assert san.1 == 2u64
+    assert san.0.contains("<image data URL omitted: 3 bytes>")
+    assert san.0.contains("BBBBBBBB")
+    assert !san.0.contains("AAAA")
+    // A line with no images is returned unchanged.
+    let plain = "{\"role\":\"assistant\",\"content\":\"ok\"}"
+    let same = sanitize_image_line(plain.clone(), 0u64, 5u64)
+    assert same.0 == plain
+    assert same.1 == 0u64
+}
+
+test "request body drops old history turns and keeps the session intact" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("kiwi-window")?
+        defer std.test.TempDir.close_quiet(move t)
+        let p = std.test.TempDir.join(t, "s.jsonl")?
+        let big = ""
+        for i in 0..4000u64 { std.text.push(mut big, "line-${std.text.show(i)}-padding-xxxxxxxx\n") }
+        let bigj = json_escape(big.clone())
+        let msgs: Vec<str> = []
+        msgs.push("{\"role\":\"system\",\"content\":\"sys\"}")
+        let k = 0u64
+        while k < 4u64 {
+            msgs.push("{\"role\":\"user\",\"content\":\"TURN${std.text.show(k)}-MARKER\"}")
+            msgs.push("{\"role\":\"assistant\",\"content\":\"a${std.text.show(k)}\"}")
+            msgs.push("{\"role\":\"tool\",\"tool_call_id\":\"c${std.text.show(k)}\",\"content\":${bigj}}")
+            k += 1u64
+        }
+        assert session_save(p.clone(), msgs)
+        // Each turn is ~110KB, so the default 300k-char window drops older turns.
+        let plan = plan_history(p.clone(), 12000u64, true)
+        assert plan.cut > 0u64
+        let text = std.sys.Fs.read_text(p.clone())?
+        assert text[plan.cut..plan.cut + 14u64] == "{\"role\":\"user\""
+        let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m", max_tokens: 8192u64, reasoning_effort: "" }
+        let body = std.text.from_utf8_lossy(build_request_body_file_bytes(cfg, p.clone(), [], 0u64, "", 0u64, "[]"))
+        assert body.contains("\"role\":\"system\"")
+        assert body.contains("TURN3-MARKER")
+        assert !body.contains("TURN0-MARKER")
+        assert body.contains("\"tool_call_id\":\"c3\"")
+        assert !body.contains("\"tool_call_id\":\"c0\"")
+        assert body.len() < 300000u64
+        // The stored session is untouched: the UI still shows every turn.
+        let stored = session_load(p.clone())
+        assert stored.len() == 13u64
+        let joined = std.text.join(stored, "\n")
+        assert joined.contains("TURN0-MARKER")
+    }
+}
+
+test "request body replaces old images but keeps newest ones and the session file" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("kiwi-img")?
+        defer std.test.TempDir.close_quiet(move t)
+        let p = std.test.TempDir.join(t, "s.jsonl")?
+        let img1 = "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}"
+        let img2 = "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,BBBBBBBB\"}}"
+        let img3 = "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,CCCCCCCCCCCC\"}}"
+        let msgs: Vec<str> = [
+            "{\"role\":\"system\",\"content\":\"sys\"}",
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"one\"},${img1}]}",
+            "{\"role\":\"assistant\",\"content\":\"ok\"}",
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two\"},${img2}]}",
+            "{\"role\":\"assistant\",\"content\":\"ok\"}",
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"three\"},${img3}]}",
+        ]
+        assert session_save(p.clone(), msgs)
+        let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m", max_tokens: 8192u64, reasoning_effort: "" }
+        let body = std.text.from_utf8_lossy(build_request_body_file_bytes(cfg, p.clone(), [], 0u64, "", 0u64, "[]"))
+        // New images are described to text on arrival; any legacy base64 in a
+        // stored session is replaced entirely (default KIWI_IMAGE_KEEP=0).
+        assert body.contains("<image data URL omitted: 3 bytes>")
+        assert body.contains("<image data URL omitted: 6 bytes>")
+        assert body.contains("<image data URL omitted: 9 bytes>")
+        assert !body.contains("AAAA")
+        assert !body.contains("BBBBBBBB")
+        assert !body.contains("CCCCCCCCCCCC")
+        // Original base64 stays in the session file for the UI.
+        let stored = std.text.join(session_load(p.clone()), "\n")
+        assert stored.contains("AAAA")
+    }
+}
+
+test "autocompact default is 15 percent" {
+    assert autocompact_default_pct() == 15u64
+}
+
+test "frozen history plan keeps the cut point when the tail grows" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("kiwi-freeze")?
+        defer std.test.TempDir.close_quiet(move t)
+        let p = std.test.TempDir.join(t, "s.jsonl")?
+        let big = ""
+        for i in 0..4000u64 { std.text.push(mut big, "line-${std.text.show(i)}-padding-xxxxxxxx\n") }
+        let bigj = json_escape(big.clone())
+        let msgs: Vec<str> = []
+        msgs.push("{\"role\":\"system\",\"content\":\"sys\"}")
+        let k = 0u64
+        while k < 4u64 {
+            msgs.push("{\"role\":\"user\",\"content\":\"TURN${std.text.show(k)}-MARKER\"}")
+            msgs.push("{\"role\":\"assistant\",\"content\":\"a${std.text.show(k)}\"}")
+            msgs.push("{\"role\":\"tool\",\"tool_call_id\":\"c${std.text.show(k)}\",\"content\":${bigj}}")
+            k += 1u64
+        }
+        assert session_save(p.clone(), msgs)
+        let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m", max_tokens: 8192u64, reasoning_effort: "" }
+        let plan = plan_history(p.clone(), 300000u64, true)
+        let small_tail: Vec<str> = ["{\"role\":\"user\",\"content\":\"x\"}"]
+        let b1 = std.text.from_utf8_lossy(build_request_body_file_bytes_planned(cfg, p.clone(), small_tail, 0u64, "", 0u64, "[]", plan, 0u64))
+        // A huge tail would shrink the per-request budget; the frozen plan must not move.
+        let huge = ""
+        for i in 0..12000u64 { std.text.push(mut huge, "tail-${std.text.show(i)}-padding-xxxxxxxxxx\n") }
+        let huge_tail: Vec<str> = ["{\"role\":\"user\",\"content\":${json_escape(huge.clone())}}"]
+        let b2 = std.text.from_utf8_lossy(build_request_body_file_bytes_planned(cfg, p.clone(), huge_tail, 0u64, "", 0u64, "[]", plan, 0u64))
+        assert b1.contains("TURN2-MARKER")
+        assert b2.contains("TURN2-MARKER")
+        assert !b2.contains("TURN0-MARKER")
+        // The non-frozen builder would recompute with budget = 300k - tail_chars.
+        let b3 = std.text.from_utf8_lossy(build_request_body_file_bytes(cfg, p.clone(), huge_tail, 0u64, "", 0u64, "[]"))
+        assert !b3.contains("TURN2-MARKER")
+        assert b3.contains("TURN3-MARKER")
+    }
+}
+
 test "compaction archive keeps transcript visible to the UI" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("kiwi-compact")?

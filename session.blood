@@ -7,6 +7,14 @@ pub fn session_dir() -> str needs { std.sys.Env } {
     ""
 }
 
+/// Default auto-compaction threshold as a percentage of the model's context
+/// window. Gateways advertise 1M-token windows for the models we use, where
+/// the old 50% default meant 500k tokens — long past the point where request
+/// latency doubles. 15% puts it near 150k on those models.
+pub fn autocompact_default_pct() -> u64 {
+    15u64
+}
+
 pub fn session_new_id() -> str needs { std.sys.Clock } {
     "s-${std.text.show(std.time.wall_ns())}"
 }
