@@ -271,8 +271,7 @@ priv struct EvalInfo {
 
 priv fn parse_eval(out: str) -> EvalInfo {
     let info = EvalInfo {}
-    let bytes = std.bytes.of_str(out)
-    let c = std.json.Cursor.new(bytes)
+    let c = std.json.Cursor.new(out)
     let okp = try {
         if c.opt_bool("ok")? is .Some(v) { info.ok = v }
         if c.opt_str("output")? is .Some(v) { info.output = v }
@@ -754,9 +753,11 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
         tail.push(asst)
         for tc in r.tool_calls {
             total_tool_calls += 1u64
-            let code = arg_str(tc.arguments.clone(), "code") ?? ""
-            trace_emit(mut tr, "tool_call_start", "\"turn\":${std.text.show(turn)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"code\":${json_escape(clip_middle(code.clone(), 8000u64))}")
-            if !on_event("tool.start", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"args\":${json_escape(clip_middle(tc.arguments.clone(), 4000u64))}") { error_msg = "aborted"; break }
+            let esc_id = json_escape(tc.id.clone())
+            let esc_name = json_escape(tc.name.clone())
+            let code = arg_str(tc.arguments, "code") ?? ""
+            trace_emit(mut tr, "tool_call_start", "\"turn\":${std.text.show(turn)},\"id\":${esc_id},\"name\":${esc_name},\"code\":${json_escape(clip_middle(code.clone(), 8000u64))}")
+            if !on_event("tool.start", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"id\":${esc_id},\"name\":${esc_name},\"args\":${json_escape(clip_middle(tc.arguments.clone(), 4000u64))}") { error_msg = "aborted"; break }
             let t_tool = std.perf.now_ns()
             let out = if tc.name == "codemode" {
                 if qjs is .None {
@@ -815,7 +816,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
             }
             let tool_ms = (std.perf.now_ns() - t_tool) / 1000000u64
             total_tool_ms += tool_ms
-            let ei = parse_eval(out.clone())
+            let ei = parse_eval(out)
             let nested_str = ""
             let n_i = 0u64
             for ci in ei.calls {
@@ -828,12 +829,14 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                 std.text.push(mut nested_str, "{\"tool\":${json_escape(ci.name.clone())},\"ms\":${std.text.show(ci.ms)},\"ok\":${oks},\"out_len\":${std.text.show(ci.out_len)},\"args\":${json_escape(clip_middle(ci.args.clone(), arg_clip))}}")
             }
             let oks = if ei.ok { "true" } else { "false" }
-            trace_emit(mut tr, "tool_call_end", "\"turn\":${std.text.show(turn)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"duration_ms\":${std.text.show(tool_ms)},\"ok\":${oks},\"output_chars\":${std.text.show(ei.output.len())},\"error\":${json_escape(clip_middle(ei.error.clone(), 2000u64))},\"nested\":[${nested_str}]")
-            if !on_event("tool.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"id\":${json_escape(tc.id.clone())},\"name\":${json_escape(tc.name.clone())},\"ok\":${oks},\"duration_ms\":${std.text.show(tool_ms)},\"output\":${json_escape(clip_middle(ei.output.clone(), 60000u64))},\"error\":${json_escape(clip_middle(ei.error.clone(), 2000u64))},\"nested\":[${nested_str.clone()}]") { error_msg = "aborted"; break }
-            let content = if ei.ok || ei.output.len() > 0u64 { ei.output.clone() } else { "{\"ok\":false,\"error\":${json_escape(clip_middle(ei.error.clone(), 2000u64))}}" }
+            let esc_err = json_escape(clip_middle(ei.error.clone(), 2000u64))
+            let content = if ei.ok || ei.output.len() > 0u64 { ei.output.clone() } else { "{\"ok\":false,\"error\":${esc_err}}" }
             let clipped = clip_middle(content, 60000u64)
             let oc = json_escape(clipped)
-            let cid = json_escape(tc.id.clone())
+            let event_out = if ei.ok { oc.clone() } else { json_escape(clip_middle(ei.output.clone(), 60000u64)) }
+            trace_emit(mut tr, "tool_call_end", "\"turn\":${std.text.show(turn)},\"id\":${esc_id},\"name\":${esc_name},\"duration_ms\":${std.text.show(tool_ms)},\"ok\":${oks},\"output_chars\":${std.text.show(ei.output.len())},\"error\":${esc_err},\"nested\":[${nested_str}]")
+            if !on_event("tool.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"id\":${esc_id},\"name\":${esc_name},\"ok\":${oks},\"duration_ms\":${std.text.show(tool_ms)},\"output\":${event_out},\"error\":${esc_err},\"nested\":[${nested_str.clone()}]") { error_msg = "aborted"; break }
+            let cid = esc_id
             let img_blocks = ""
             let seen_img = ""
             for ci in ei.calls {
