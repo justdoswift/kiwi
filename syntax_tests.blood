@@ -59,3 +59,19 @@ test "template interpolation markers are repaired when backticks alone do not pa
         assert r.contains("\"repaired\":true")
     }
 }
+
+test "tools calls return promises supporting then and catch" {
+    provide { std.sys.Host, Qjs } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let f = std.test.TempDir.join(t, "p.txt")?
+        let p = json_escape(f)
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        defer Qjs.qjs_free(h)
+        let code = "const w = await tools.write({path: ${p}, content: \"alpha\\n\"}); const r = await tools.read({path: ${p}}).then(x => x); const bad = await tools.read({path: ${p}}).catch(e => 'caught'); const cyc = {}; cyc.self = cyc; const rej = await tools.read(cyc).catch(e => 'rejected'); text(typeof w + ':' + r.length + ':' + bad.length + ':' + rej)"
+        let r = eval_js(h, code, 5000u32)?
+        let _ = dbg(r.clone())
+        assert r.contains("\"ok\":true")
+        assert r.contains("object:6:6:rejected")
+    }
+}

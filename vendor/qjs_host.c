@@ -248,7 +248,7 @@ QjsHost *qjs_new(uint64_t mem_bytes, uint64_t stack_bytes) {
     JS_SetPropertyStr(h->ctx, g, "__call_tool", JS_NewCFunction(h->ctx, js_call_tool, "__call_tool", 2));
     JS_FreeValue(h->ctx, g);
     const char *boot =
-        "globalThis.tools = new Proxy({}, { get: (_, name) => (args) => JSON.parse(__call_tool(String(name), JSON.stringify(args === undefined ? {} : args))) });"
+        "globalThis.tools = new Proxy({}, { get: (_, name) => (args) => new Promise((resolve, reject) => { try { resolve(JSON.parse(__call_tool(String(name), JSON.stringify(args === undefined ? {} : args)))); } catch (e) { reject(e); } }) });"
         "globalThis.__store = Object.create(null);"
         "globalThis.__staged = null;"
         "globalThis.__staged_deleted = null;"
