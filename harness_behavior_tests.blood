@@ -178,11 +178,11 @@ test "hb B1 background job overlaps with foreground work in one script" {
             let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
             defer Qjs.qjs_free(h)
             let t0 = std.perf.now_ns()
-            let code = "const b = await tools.bash({command:'sleep 0.7; echo b1-bg', background:true}); const o = await tools.bash({command:'sleep 0.3; echo b1-fg'}); const w = await tools.bash({wait_pid:b.pid, timeout_ms:5000}); text([o.output.includes('b1-fg'), w.output.includes('b1-bg'), w.exit_code].join('|'));"
+            let code = "const b = await tools.bash({command:'sleep 1.0; echo b1-bg', background:true}); const o = await tools.bash({command:'sleep 0.4; echo b1-fg'}); const w = await tools.bash({wait_pid:b.pid, timeout_ms:5000}); text([o.output.includes('b1-fg'), w.output.includes('b1-bg'), w.exit_code].join('|'));"
             let r = hb_eval(h, code)?
             let ms = (std.perf.now_ns() - t0) / 1000000u64
             assert r.contains("true|true|0")
-            assert ms < 950u64
+            assert ms < 1300u64
         }
     }
 }
@@ -197,11 +197,11 @@ test "hb B2 two background jobs plus foreground work wait together" {
             let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
             defer Qjs.qjs_free(h)
             let t0 = std.perf.now_ns()
-            let code = "const b1 = await tools.bash({command:'sleep 0.4; echo b2-1', background:true}); const b2 = await tools.bash({command:'sleep 0.4; echo b2-2', background:true}); const o = await tools.bash({command:'echo b2-fg'}); const w1 = await tools.bash({wait_pid:b1.pid, timeout_ms:5000}); const w2 = await tools.bash({wait_pid:b2.pid, timeout_ms:5000}); text([o.output.includes('b2-fg'), w1.output.includes('b2-1'), w2.output.includes('b2-2'), w1.exit_code, w2.exit_code].join('|'));"
+            let code = "const b1 = await tools.bash({command:'sleep 0.7; echo b2-1', background:true}); const b2 = await tools.bash({command:'sleep 0.7; echo b2-2', background:true}); const o = await tools.bash({command:'echo b2-fg'}); const w1 = await tools.bash({wait_pid:b1.pid, timeout_ms:5000}); const w2 = await tools.bash({wait_pid:b2.pid, timeout_ms:5000}); text([o.output.includes('b2-fg'), w1.output.includes('b2-1'), w2.output.includes('b2-2'), w1.exit_code, w2.exit_code].join('|'));"
             let r = hb_eval(h, code)?
             let ms = (std.perf.now_ns() - t0) / 1000000u64
             assert r.contains("true|true|true|0|0")
-            assert ms < 850u64
+            assert ms < 1200u64
         }
     }
 }
