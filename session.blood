@@ -152,40 +152,30 @@ pub fn session_append(path: str, msgs: [str]) -> bool needs { std.sys.Fs } {
             try { std.sys.Fs.open(path.clone(), std.sys.OpenHow.Append)? } catch { _ => return false }
         }
     }
-    let nl = std.bytes.of_str("\n")
-    let ok = true
+    let total = 0u64
+    for m in msgs { total += m.len() + 1u64 }
+    let batch = std.bytes.Bytes.with_capacity(total)
     for m in msgs {
-        let wrote = try {
-            std.sys.Fs.write_all(fd, std.bytes.of_str(m))?
-            std.sys.Fs.write_all(fd, nl)?
-            true
-        } catch { _ => false }
-        if !wrote {
-            ok = false
-            break
-        }
+        batch.push_str(m)
+        batch.push_byte(10u8)
     }
+    let wrote = try { std.sys.Fs.write_all(fd, batch.view_of())?; true } catch { _ => false }
     std.sys.Fs.close_quiet(move fd)
-    ok
+    wrote
 }
 
 pub fn session_save(path: str, msgs: Vec<str>) -> bool needs { std.sys.Fs } {
     let fd = try { std.sys.Fs.open(path.clone(), std.sys.OpenHow.ReadWriteCreateTrunc)? } catch { _ => return false }
-    let nl = std.bytes.of_str("\n")
-    let ok = true
+    let total = 0u64
+    for m in msgs { total += m.len() + 1u64 }
+    let batch = std.bytes.Bytes.with_capacity(total)
     for m in msgs {
-        let wrote = try {
-            std.sys.Fs.write_all(fd, std.bytes.of_str(m))?
-            std.sys.Fs.write_all(fd, nl)?
-            true
-        } catch { _ => false }
-        if !wrote {
-            ok = false
-            break
-        }
+        batch.push_str(m)
+        batch.push_byte(10u8)
     }
+    let wrote = try { std.sys.Fs.write_all(fd, batch.view_of())?; true } catch { _ => false }
     std.sys.Fs.close_quiet(move fd)
-    ok
+    wrote
 }
 
 fn session_display_ok(b: [u8]) -> bool {
