@@ -1,0 +1,185 @@
+namespace kiwi
+
+priv fn edge_tool_body(name: str, args: str, id: str) -> str {
+    let a = json_escape(args.clone())
+    let n = json_escape(name.clone())
+    let i = json_escape(id.clone())
+    "{\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":${i},\"type\":\"function\",\"function\":{\"name\":${n},\"arguments\":${a}}}]}}]}"
+}
+
+priv fn edge_text_body(text: str, finish: str) -> str {
+    let t = json_escape(text.clone())
+    "{\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":${t}}},{\"index\":0,\"delta\":{},\"finish_reason\":\"${finish}\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}"
+}
+
+priv fn edge_sse(mut acc: Vec<str>, json: str) {
+    let line = "data: "
+    std.text.push(mut line, json.clone())
+    std.text.push(mut line, "\n\n")
+    acc.push(line)
+}
+
+test "agent aborts cleanly when on_event refuses at tool.start" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
+            std.sys.Env.TestControl.set("KIWI_RETRY_BASE_MS", "0")
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                let parts: Vec<str> = []
+                edge_sse(mut parts, edge_tool_body("codemode", "{\"code\":\"text(1)\"}", "call_1"))
+                edge_sse(mut parts, r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#)
+                parts.push("data: [DONE]\n\n".clone())
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, std.text.join(parts, ""))
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let evs = ""
+                let out = run_agent_ex_sink(cfg, "go", 3u64, 0u64, "", |kind: str, data: str| -> bool {
+                    if kind == "run.end" { std.text.push(mut evs, data.clone()) }
+                    if kind == "tool.start" { return false }
+                    true
+                }, -1)?
+                assert out.starts_with("error: aborted")
+                assert evs.contains("\"finished\":false")
+                assert evs.contains("\"error\":\"aborted\"")
+                assert http.ClientStubCtrl.request_count() == 1u64
+            }
+        }
+    }
+}
+
+test "agent steer arriving after a final answer starts another turn" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
+            std.sys.Env.TestControl.set("KIWI_RETRY_BASE_MS", "0")
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                let parts: Vec<str> = []
+                edge_sse(mut parts, edge_text_body("first answer", "stop"))
+                parts.push("data: [DONE]\n\n".clone())
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, std.text.join(parts, ""))
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let polls = 0u64
+                let out = run_agent_ex_sink_att(cfg, "hi", "", 5u64, 0u64, "", |kind: str, data: str| -> bool { true }, { =>
+                    polls += 1u64
+                    if polls == 2u64 { "插队内容" } else { "" }
+                }, -1)?
+                assert out == "first answer"
+                assert http.ClientStubCtrl.request_count() == 2u64
+                let reqs = http.ClientStubCtrl.requests()
+                assert img_request_body(reqs[1]) .contains("插队内容")
+            }
+        }
+    }
+}
+
+test "agent retries 429 then reports HTTP error" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
+            std.sys.Env.TestControl.set("KIWI_RETRY_BASE_MS", "0")
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 429u16, "{\"error\":\"rate limited\"}")
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let out = run_agent_ex_sink(cfg, "hi", 2u64, 0u64, "", |kind: str, data: str| -> bool { true }, -1)?
+                assert out.contains("HTTP 429")
+                assert http.ClientStubCtrl.request_count() == 5u64
+            }
+        }
+    }
+}
+
+test "agent empty finish_reason retries five times then errors" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
+            std.sys.Env.TestControl.set("KIWI_RETRY_BASE_MS", "0")
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                let parts: Vec<str> = []
+                edge_sse(mut parts, r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"partial"}}]}"#)
+                parts.push("data: [DONE]\n\n".clone())
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, std.text.join(parts, ""))
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let evs = ""
+                let out = run_agent_ex_sink(cfg, "hi", 2u64, 0u64, "", |kind: str, data: str| -> bool {
+                    if kind == "run.end" { std.text.push(mut evs, data.clone()) }
+                    true
+                }, -1)?
+                assert out.starts_with("error: stream interrupted")
+                assert out.contains("after 5 attempts")
+                assert evs.contains("\"finished\":false")
+                assert http.ClientStubCtrl.request_count() == 5u64
+            }
+        }
+    }
+}
+
+test "agent runs two tool calls in one turn and reports unknown tool" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
+            std.sys.Env.TestControl.set("KIWI_RETRY_BASE_MS", "0")
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                let parts: Vec<str> = []
+                let both = "{\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":\"{\\\"code\\\":\\\"text(1)\\\"}\"}},{\"index\":1,\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{}\"}}]}}]}"
+                edge_sse(mut parts, both)
+                edge_sse(mut parts, r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#)
+                parts.push("data: [DONE]\n\n".clone())
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, std.text.join(parts, ""))
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let evs = ""
+                let out = run_agent_ex_sink(cfg, "go", 1u64, 0u64, "", |kind: str, data: str| -> bool {
+                    if kind == "tool.end" { std.text.push(mut evs, data.clone()) }
+                    true
+                }, -1)?
+                assert evs.contains("\"name\":\"codemode\"")
+                assert evs.contains("\"name\":\"bash\"")
+                assert evs.contains("unknown tool")
+                assert http.ClientStubCtrl.request_count() == 1u64
+            }
+        }
+    }
+}
+
+test "agent propagates codemode script error and invalid args to the model" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
+            std.sys.Env.TestControl.set("KIWI_RETRY_BASE_MS", "0")
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                let parts: Vec<str> = []
+                edge_sse(mut parts, edge_tool_body("codemode", "{\"code\":\"throw new Error(\\\"boom\\\")\"}", "c1"))
+                edge_sse(mut parts, r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#)
+                parts.push("data: [DONE]\n\n".clone())
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, std.text.join(parts, ""))
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let evs = ""
+                let out = run_agent_ex_sink(cfg, "go", 2u64, 0u64, "", |kind: str, data: str| -> bool {
+                    if kind == "tool.end" { std.text.push(mut evs, data.clone()) }
+                    true
+                }, -1)?
+                assert evs.contains("Error: boom")
+                // second request carries the tool error to the model
+                let reqs = http.ClientStubCtrl.requests()
+                assert reqs.len() == 2u64
+                assert img_request_body(reqs[1]) .contains("Error: boom")
+            }
+        }
+    }
+}

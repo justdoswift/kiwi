@@ -769,7 +769,10 @@ static int32_t qjs_eval_core(QjsHost *h, const char *code, size_t code_len, uint
     if (JS_IsException(val)) {
         JSValue exc = JS_GetException(h->ctx);
         const char *msg = JS_ToCString(h->ctx, exc);
-        const char *emsg = h->timed_out ? "timed out" : (msg ? msg : "error");
+        // An exception can stringify to "" (throw "", throw null); keep a
+        // non-empty diagnostic so the model and the trace never see a bare
+        // {"ok":false,"error":""} with no clue what happened.
+        const char *emsg = h->timed_out ? "timed out" : ((msg && msg[0]) ? msg : "error: exception with empty message");
         QjsHost tmp = {0};
         out_append(&tmp, "{\"ok\":false,\"error\":", 20);
         json_escape(&tmp, emsg, strlen(emsg));
@@ -802,7 +805,7 @@ static int32_t qjs_eval_core(QjsHost *h, const char *code, size_t code_len, uint
     if (st == JS_PROMISE_REJECTED) {
         JSValue exc = JS_PromiseResult(h->ctx, val);
         const char *msg = JS_ToCString(h->ctx, exc);
-        const char *emsg = h->timed_out ? "timed out" : (msg ? msg : "rejected");
+        const char *emsg = h->timed_out ? "timed out" : ((msg && msg[0]) ? msg : "rejected with an empty value");
         out_append(&tmp, "{\"ok\":false,\"error\":", 20);
         json_escape(&tmp, emsg, strlen(emsg));
         append_calls(&tmp, h);

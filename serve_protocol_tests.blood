@@ -1,0 +1,224 @@
+namespace kiwi
+
+priv fn sreq(method: str, extra: str) -> str {
+    let s = "{\"id\":7,\"method\":\"${method}\""
+    if extra.len() > 0u64 { std.text.push(mut s, ",${extra}") }
+    std.text.push(mut s, "}")
+    s
+}
+
+test "serve ping echoes id and unknown method is rejected" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+    provide { std.sys.Env.Test } {
+    provide { std.sys.Stdio.Capture } {
+        let r = handle_request("{\"id\":3,\"method\":\"ping\"}")
+        assert r.contains("\"type\":\"response\"")
+        assert r.contains("\"id\":3")
+        assert r.contains("\"ok\":true")
+        let bad = handle_request("not json at all")
+        assert bad.contains("\"ok\":false")
+        assert bad.contains("unknown method")
+        let unk = handle_request(sreq("nope", ""))
+        assert unk.contains("unknown method")
+        assert unk.contains("\"id\":7")
+    }
+    }
+    }
+}
+
+test "serve session ids are validated and session.new returns a valid id" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+    provide { std.sys.Env.Test } {
+    provide { std.sys.Stdio.Capture } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        std.sys.Env.TestControl.set("KIWI_SESSION_DIR", dir.clone())
+        let newr = handle_request(sreq("session.new", ""))
+        assert newr.contains("\"ok\":true")
+        assert newr.contains("\"result\":\"s-")
+        for m in ["session.load", "session.page", "session.name", "session.turns", "session.tree", "session.fork", "session.compact", "session.send", "session.steer"] {
+            let r = handle_request(sreq(m, "\"session\":\"../etc\",\"prompt\":\"x\""))
+            assert r.contains("bad session id")
+            let r2 = handle_request(sreq(m, "\"session\":\"\""))
+            assert r2.contains("bad session id")
+        }
+    }
+    }
+    }
+}
+
+test "serve session name round-trips and unknown session returns empty" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+    provide { std.sys.Env.Test } {
+    provide { std.sys.Stdio.Capture } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        std.sys.Env.TestControl.set("KIWI_SESSION_DIR", dir.clone())
+        let sid = "s-123456"
+        let g0 = handle_request(sreq("session.name", "\"session\":\"${sid}\""))
+        assert g0.contains("\"name\":\"\"")
+        let s1 = handle_request(sreq("session.name", "\"session\":\"${sid}\",\"name\":\"我的会话\""))
+        assert s1.contains("\"name\":\"我的会话\"")
+        let g1 = handle_request(sreq("session.name", "\"session\":\"${sid}\""))
+        assert g1.contains("\"name\":\"我的会话\"")
+    }
+    }
+    }
+}
+
+test "serve session.list/load/page/turns/tree work on a crafted session" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+    provide { std.sys.Env.Test } {
+    provide { std.sys.Stdio.Capture } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        std.sys.Env.TestControl.set("KIWI_SESSION_DIR", dir.clone())
+        let sid = "s-42"
+        let p = "${dir}/${sid}.jsonl"
+        let body = ""
+        std.text.push(mut body, "{\"role\":\"system\",\"content\":\"sys\"}\n")
+        std.text.push(mut body, "{\"role\":\"user\",\"content\":\"first question\"}\n")
+        std.text.push(mut body, "{\"role\":\"assistant\",\"content\":\"first answer\"}\n")
+        std.text.push(mut body, "{\"role\":\"user\",\"content\":\"second question\"}\n")
+        std.text.push(mut body, "{\"role\":\"assistant\",\"content\":\"second answer\"}\n")
+        std.sys.Fs.write(p.clone(), std.bytes.of_str(body))?
+        let lst = handle_request(sreq("session.list", ""))
+        assert lst.contains("\"id\":\"${sid}\"")
+        assert lst.contains("\"messages\":5")
+        assert lst.contains("\"title\":\"first question\"")
+        let ld = handle_request(sreq("session.load", "\"session\":\"${sid}\""))
+        assert ld.contains("first question")
+        assert ld.contains("second answer")
+        assert !ld.contains("\"role\":\"system\"")
+        let pg = handle_request(sreq("session.page", "\"session\":\"${sid}\",\"offset\":0,\"limit\":2"))
+        assert pg.contains("\"total\":4")
+        assert pg.contains("\"count\":2")
+        let pg2 = handle_request(sreq("session.page", "\"session\":\"${sid}\",\"offset\":2,\"limit\":2"))
+        assert pg2.contains("first question")
+        assert !pg2.contains("second answer")
+        let tn = handle_request(sreq("session.turns", "\"session\":\"${sid}\""))
+        assert tn.contains("\"n\":1")
+        assert tn.contains("\"n\":2")
+        assert tn.contains("first question")
+        let tr = handle_request(sreq("session.tree", "\"session\":\"${sid}\",\"n\":0"))
+        assert tr.contains("\"turns\"")
+        assert tr.contains("second question")
+    }
+    }
+    }
+}
+
+test "serve autocompact defaults to 15 and persists explicit values including 0" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+    provide { std.sys.Env.Test } {
+    provide { std.sys.Stdio.Capture } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        std.sys.Env.TestControl.set("KIWI_SESSION_DIR", dir.clone())
+        let g0 = handle_request(sreq("autocompact.get", ""))
+        assert g0.contains("\"pct\":15")
+        let s0 = handle_request(sreq("autocompact.set", "\"pct\":0"))
+        assert s0.contains("\"pct\":0")
+        let g1 = handle_request(sreq("autocompact.get", ""))
+        assert g1.contains("\"pct\":0")
+        let s2 = handle_request(sreq("autocompact.set", "\"pct\":42"))
+        assert s2.contains("\"pct\":42")
+        let g2 = handle_request(sreq("autocompact.get", ""))
+        assert g2.contains("\"pct\":42")
+    }
+    }
+    }
+}
+
+test "serve skills.list reflects KIWI_SKILLS_DIR" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+    provide { std.sys.Env.Test } {
+    provide { std.sys.Stdio.Capture } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        let sk = "${dir}/demo"
+        std.sys.Fs.make_dir_all(sk.clone())?
+        std.sys.Fs.write("${sk}/SKILL.md", std.bytes.of_str("---\nname: demo\ndescription: Demo skill.\n---\n\nBODY\n"))?
+        std.sys.Env.TestControl.set("KIWI_SKILLS_DIR", dir.clone())
+        let r = handle_request(sreq("skills.list", ""))
+        assert r.contains("\"name\":\"demo\"")
+        assert r.contains("Demo skill.")
+        assert !r.contains("BODY")
+    }
+    }
+    }
+}
+
+test "serve session.send streams events and persists the answer" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+    provide { std.sys.Env.Test } {
+    provide { std.sys.Stdio.Capture } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        std.sys.Env.TestControl.set("KIWI_SESSION_DIR", dir.clone())
+        let body = ""
+        std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"你好，这是回答"}}]}"#))
+        std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":60,"completion_tokens":12}}"#))
+        std.text.push(mut body, "data: [DONE]\n\n")
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body)
+        let r = handle_request(sreq("session.send", "\"session\":\"s-send1\",\"prompt\":\"你好\""))
+        assert r.contains("\"ok\":true")
+        assert r.contains("\"text\":\"你好，这是回答\"")
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("text.delta")
+        assert out.contains("run.end")
+        let saved = std.sys.Fs.read_text("${dir}/s-send1.jsonl")?
+        assert saved.contains("你好，这是回答")
+        let empty = handle_request(sreq("session.send", "\"session\":\"s-send1\",\"prompt\":\"\""))
+        assert empty.contains("empty prompt")
+        let miss = handle_request(sreq("session.send", "\"session\":\"s-send1\",\"prompt\":\"/skill:nope\""))
+        assert miss.contains("找不到 skill")
+    }
+    }
+    }
+}
+
+test "serve session.compact replaces history and leaves file untouched on failure" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+    provide { std.sys.Env.Test } {
+    provide { std.sys.Stdio.Capture } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        std.sys.Env.TestControl.set("KIWI_SESSION_DIR", dir.clone())
+        let sid = "s-cmp1"
+        let p = "${dir}/${sid}.jsonl"
+        let orig = "{\"role\":\"system\",\"content\":\"sys\"}\n{\"role\":\"user\",\"content\":\"hello there\"}\n{\"role\":\"assistant\",\"content\":\"hi\"}\n"
+        std.sys.Fs.write(p.clone(), std.bytes.of_str(orig.clone()))?
+        // failure: 401 -> original kept
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 401u16, "{\"error\":\"nope\"}")
+        let bad = handle_request(sreq("session.compact", "\"session\":\"${sid}\""))
+        assert bad.contains("\"ok\":false")
+        assert bad.contains("压缩失败")
+        assert std.sys.Fs.read_text(p.clone())? == orig
+        // success
+        http.ClientStubCtrl.clear_routes()
+        let body = ""
+        std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"SUMMARY: 摘要"}}]}"#))
+        std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":5}}"#))
+        std.text.push(mut body, "data: [DONE]\n\n")
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body)
+        let ok = handle_request(sreq("session.compact", "\"session\":\"${sid}\""))
+        assert ok.contains("\"ok\":true")
+        assert ok.contains("SUMMARY: 摘要")
+        let saved = std.sys.Fs.read_text(p.clone())?
+        assert saved.contains("SUMMARY: 摘要")
+        assert !saved.contains("hello there")
+        // archive kept for title lookup
+        let ap = session_archive_path(p.clone())
+        assert std.sys.Fs.read_text(ap)? .contains("hello there")
+    }
+    }
+    }
+}

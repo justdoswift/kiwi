@@ -152,6 +152,6 @@ Responses: `{"type":"response","id":1,"ok":true,"result":...}`.
 
 Events during `session.send`: `turn.start`, `text.delta` (`text`), `content.end`, `tool.start`
 (`id`, `name`, `args`), `tool.end` (`ok`, `duration_ms`, `output`, `error`, `nested`), `turn.end`
-(`prompt_tokens`, `completion_tokens`), `error`, `run.end` (`turns`, `elapsed_ms`, token totals).
+(`prompt_tokens`, `completion_tokens`), `error`, `run.end` (`turns`, `elapsed_ms`, token totals, `finished` — true only when the model gave a final answer with no tool call, so clients can close out the task checklist).
 The process announces itself with `{"type":"ready"}`. Requests are handled one at a time.
 

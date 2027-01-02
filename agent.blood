@@ -549,7 +549,12 @@ priv fn parse_eval(out: str) -> EvalInfo {
             }
         }
         true
-    } catch { std.json.Bad { .. } => false }
+    } catch { std.json.Bad { .. } => {
+        // Never hand back a silent failure: if the bridge output is not valid
+        // JSON, say so instead of ok=false with an empty error.
+        if info.error.len() == 0u64 { info.error = "tool result was not valid JSON" }
+        false
+    } }
     info
 }
 
@@ -832,6 +837,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     }
     let turn = 0u64
     let final = ""
+    let finished_normally = false
     let total_prompt = 0u64
     let total_completion = 0u64
     let total_tool_calls = 0u64
@@ -1067,6 +1073,9 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                 saved_tail = tail.len()
             }
             final = r.content.clone()
+            // Sweet's completeChecklist only fires on a normal "stop" with no
+            // tool call; a truncated ("length") answer keeps the checklist open.
+            finished_normally = r.finish_reason == "stop"
             break
         }
         let calls = ""
@@ -1276,7 +1285,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     }
     poll_bg_jobs(mut bg_jobs, on_event)
     let elapsed = trace_elapsed_ms(tr)
-    let _ = on_event("run.end", "\"depth\":${std.text.show(depth)},\"turns\":${std.text.show(turn)},\"elapsed_ms\":${std.text.show(elapsed)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"tool_calls\":${std.text.show(total_tool_calls)},\"nested_tool_calls\":${std.text.show(total_nested)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}")
+    let _ = on_event("run.end", "\"depth\":${std.text.show(depth)},\"turns\":${std.text.show(turn)},\"elapsed_ms\":${std.text.show(elapsed)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"tool_calls\":${std.text.show(total_tool_calls)},\"nested_tool_calls\":${std.text.show(total_nested)},\"final_chars\":${std.text.show(final.len())},\"finished\":${if finished_normally { "true" } else { "false" }},\"error\":${json_escape(error_msg.clone())}")
     trace_emit(mut tr, "trace_end", "\"elapsed_ms\":${std.text.show(elapsed)},\"turns\":${std.text.show(turn)},\"requests\":${std.text.show(turn)},\"tool_calls\":${std.text.show(total_tool_calls)},\"repaired_calls\":${std.text.show(total_repaired)},\"nested_tool_calls\":${std.text.show(total_nested)},\"request_ms\":${std.text.show(total_request_ms)},\"tool_ms\":${std.text.show(total_tool_ms)},\"nested_ms\":${std.text.show(total_nested_ms)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}")
     if tr.enabled {
         let summary = "{\"type\":\"session_summary\",\"mode\":\"agent\",\"trace_file\":${json_escape(tr.path.clone())},\"model\":${json_escape(cfg.model)},\"elapsed_ms\":${std.text.show(elapsed)},\"turns\":${std.text.show(turn)},\"requests\":${std.text.show(turn)},\"tool_calls\":${std.text.show(total_tool_calls)},\"repaired_calls\":${std.text.show(total_repaired)},\"nested_tool_calls\":${std.text.show(total_nested)},\"request_ms\":${std.text.show(total_request_ms)},\"tool_ms\":${std.text.show(total_tool_ms)},\"nested_ms\":${std.text.show(total_nested_ms)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}}\n"

@@ -297,3 +297,114 @@ test "agent trace records compaction that actually shrinks resumed history" {
         assert size_after < size_before
     }
 }
+
+test "run.end finished flag is true only on a normal final answer" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                let body = ""
+                std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"done"}}]}"#))
+                std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":3}}"#))
+                std.text.push(mut body, "data: [DONE]\n\n")
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body)
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let evs = ""
+                let out = run_agent_ex_sink(cfg, "hello", 3u64, 0u64, "", |kind: str, data: str| -> bool {
+                    if kind == "run.end" { std.text.push(mut evs, data.clone()) }
+                    true
+                }, -1)?
+                assert out == "done"
+                assert evs.contains("\"finished\":true")
+            }
+        }
+    }
+}
+
+test "run.end finished flag is false when max turns is hit" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                let code = "text('ok');"
+                let args = "{\"code\":${json_escape(code)}}"
+                let delta = "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":${json_escape(args)}}}]}}]}"
+                let body = ""
+                std.text.push(mut body, agent_sse_line(delta))
+                std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#))
+                std.text.push(mut body, "data: [DONE]\n\n")
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body)
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let evs = ""
+                let _ = run_agent_ex_sink(cfg, "hello", 1u64, 0u64, "", |kind: str, data: str| -> bool {
+                    if kind == "run.end" { std.text.push(mut evs, data.clone()) }
+                    true
+                }, -1)?
+                assert evs.contains("\"finished\":false")
+            }
+        }
+    }
+}
+
+test "run.end finished flag is false for http errors, truncated answers and subagent depth" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
+            std.sys.Env.TestControl.set("KIWI_RETRY_BASE_MS", "0")
+            // 1) HTTP 500 -> error finish, no final answer
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 500u16, "{\"error\":\"boom\"}")
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let evs = ""
+                let out = run_agent_ex_sink(cfg, "hello", 2u64, 0u64, "", |kind: str, data: str| -> bool {
+                    if kind == "run.end" { std.text.push(mut evs, data.clone()) }
+                    true
+                }, -1)?
+                assert out.starts_with("error: HTTP 500")
+                assert evs.contains("\"finished\":false")
+            }
+            // 2) truncated answer (finish_reason=length) is not a normal finish
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                let body = ""
+                std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"partial"}}]}"#))
+                std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"length"}],"usage":{"prompt_tokens":20,"completion_tokens":3}}"#))
+                std.text.push(mut body, "data: [DONE]\n\n")
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body)
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let evs = ""
+                let out = run_agent_ex_sink(cfg, "hello", 3u64, 0u64, "", |kind: str, data: str| -> bool {
+                    if kind == "run.end" { std.text.push(mut evs, data.clone()) }
+                    true
+                }, -1)?
+                assert out == "partial"
+                assert evs.contains("\"finished\":false")
+            }
+            // 3) depth > 0 (subagent) is not the user-facing checklist run
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                let body = ""
+                std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"sub done"}}]}"#))
+                std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":3}}"#))
+                std.text.push(mut body, "data: [DONE]\n\n")
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body)
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let evs = ""
+                let out = run_agent_ex_sink(cfg, "hello", 3u64, 1u64, "", |kind: str, data: str| -> bool {
+                    if kind == "run.end" { std.text.push(mut evs, data.clone()) }
+                    true
+                }, -1)?
+                assert out == "sub done"
+                assert evs.contains("\"depth\":1")
+                assert evs.contains("\"finished\":true")
+            }
+        }
+    }
+}

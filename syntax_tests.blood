@@ -214,3 +214,20 @@ test "multiline double-quoted string containing backticks and dollar-brace is re
         assert r.contains("34")
     }
 }
+
+test "empty exception and rejected empty value keep a non-empty diagnostic" {
+    provide { Qjs } {
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        defer Qjs.qjs_free(h)
+        let r1 = eval_js(h, "throw \"\";", 2000u32)?
+        assert r1.contains("\"ok\":false")
+        assert r1.contains("rejected with an empty value")
+        let r2 = eval_js(h, "await Promise.reject(\"\");", 2000u32)?
+        assert r2.contains("\"ok\":false")
+        assert r2.contains("rejected with an empty value")
+        let r3 = eval_js(h, "throw new Error(\"real boom\");", 2000u32)?
+        assert r3.contains("Error: real boom")
+        let r4 = eval_js(h, "await Promise.reject(undefined);", 2000u32)?
+        assert r4.contains("undefined")
+    }
+}
