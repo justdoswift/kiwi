@@ -111,6 +111,84 @@ test "serve session.list/load/page/turns/tree work on a crafted session" {
     }
 }
 
+test "serve session.list hides legacy subagent transcripts" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+    provide { std.sys.Env.Test } {
+    provide { std.sys.Stdio.Capture } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        std.sys.Env.TestControl.set("KIWI_SESSION_DIR", dir.clone())
+        let main_body = "{\"role\":\"system\",\"content\":\"You are a coding assistant running inside Kiwi\"}\n{\"role\":\"user\",\"content\":\"main question\"}\n"
+        std.sys.Fs.write("${dir}/s-main.jsonl", std.bytes.of_str(main_body))?
+        let sub_body = "{\"role\":\"system\",\"content\":\"You are reviewer, a disciplined read-only review subagent.\\nInspect\"}\n{\"role\":\"user\",\"content\":\"你是资深代码审查员\"}\n"
+        std.sys.Fs.write("${dir}/s-sub.jsonl", std.bytes.of_str(sub_body))?
+        let lst = handle_request(sreq("session.list", ""))
+        assert lst.contains("\"id\":\"s-main\"")
+        assert !lst.contains("\"id\":\"s-sub\"")
+        assert !lst.contains("你是资深代码审查员")
+    }
+    }
+    }
+}
+
+test "serve workspace/models/fork/tree positive paths" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+    provide { std.sys.Env.Test } {
+    provide { std.sys.Stdio.Capture } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        std.sys.Env.TestControl.set("KIWI_SESSION_DIR", dir.clone())
+        std.sys.Env.TestControl.set("KIWI_MODEL", "m-custom")
+        // workspace
+        let ws = handle_request(sreq("workspace", ""))
+        assert ws.contains("\"ok\":true")
+        assert ws.contains("\"cwd\":")
+        assert ws.contains("\"repo\":")
+        // models: stub /models response, fallback to current model on empty
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/v1/models", 200u16, "{\"data\":[{\"id\":\"m1\",\"context_window\":128000},{\"id\":\"m2\"}]}")
+        let ms = handle_request(sreq("models", ""))
+        assert ms.contains("\"current\":\"m-custom\"")
+        assert ms.contains("\"id\":\"m1\"")
+        assert ms.contains("\"context\":128000")
+        assert ms.contains("\"id\":\"m2\"")
+        http.ClientStubCtrl.clear_routes()
+        let ms2 = handle_request(sreq("models", ""))
+        assert ms2.contains("\"id\":\"m-custom\"")
+        // fork
+        let sid = "s-fork1"
+        let p = "${dir}/${sid}.jsonl"
+        let body = ""
+        std.text.push(mut body, "{\"role\":\"user\",\"content\":\"q1\"}\n")
+        std.text.push(mut body, "{\"role\":\"assistant\",\"content\":\"a1\"}\n")
+        std.text.push(mut body, "{\"role\":\"user\",\"content\":\"q2\"}\n")
+        std.text.push(mut body, "{\"role\":\"assistant\",\"content\":\"a2\"}\n")
+        std.sys.Fs.write(p.clone(), std.bytes.of_str(body))?
+        let fk = handle_request(sreq("session.fork", "\"session\":\"${sid}\",\"n\":2"))
+        assert fk.contains("\"ok\":true")
+        assert fk.contains("\"forked\":true")
+        assert fk.contains("\"prompt\":\"q2\"")
+        assert !fk.contains("\"session\":\"${sid}\"")
+        // original untouched by fork
+        let orig = std.sys.Fs.read_text(p.clone())?
+        assert orig.contains("a2")
+        // goto (non-fork) rewinds current session and keeps a branch copy
+        let gt = handle_request(sreq("session.tree", "\"session\":\"${sid}\",\"n\":1"))
+        assert gt.contains("\"ok\":true")
+        assert gt.contains("\"forked\":false")
+        assert gt.contains("\"prompt\":\"q1\"")
+        let after = std.sys.Fs.read_text(p.clone())?
+        assert !after.contains("q2")
+        // out-of-range turn is rejected
+        let bad = handle_request(sreq("session.tree", "\"session\":\"${sid}\",\"n\":99"))
+        assert bad.contains("\"ok\":false")
+    }
+    }
+    }
+}
+
 test "serve autocompact defaults to 15 and persists explicit values including 0" {
     provide { std.sys.Host, Qjs, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
     provide { std.sys.Env.Test } {
@@ -179,6 +257,40 @@ test "serve session.send streams events and persists the answer" {
         assert empty.contains("empty prompt")
         let miss = handle_request(sreq("session.send", "\"session\":\"s-send1\",\"prompt\":\"/skill:nope\""))
         assert miss.contains("找不到 skill")
+    }
+    }
+    }
+}
+
+test "serve session.send honors KIWI_MAX_TOKENS and defaults to 65536" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+    provide { std.sys.Env.Test } {
+    provide { std.sys.Stdio.Capture } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        std.sys.Env.TestControl.set("KIWI_SESSION_DIR", dir.clone())
+        let body = ""
+        std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"ok"}}]}"#))
+        std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2}}"#))
+        std.text.push(mut body, "data: [DONE]\n\n")
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body.clone())
+        // default (unset) -> 65536
+        std.sys.Env.TestControl.set("KIWI_MAX_TOKENS", "")
+        let r0 = handle_request(sreq("session.send", "\"session\":\"s-mt0\",\"prompt\":\"hi\""))
+        assert r0.contains("\"ok\":true")
+        let reqs0 = http.ClientStubCtrl.requests()
+        assert reqs0.len() == 1u64
+        assert img_request_body(reqs0[0]).contains("\"max_tokens\":65536")
+        // explicit override -> respected
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body.clone())
+        std.sys.Env.TestControl.set("KIWI_MAX_TOKENS", "2048")
+        let r1 = handle_request(sreq("session.send", "\"session\":\"s-mt1\",\"prompt\":\"hi\""))
+        assert r1.contains("\"ok\":true")
+        let reqs1 = http.ClientStubCtrl.requests()
+        assert reqs1.len() == 2u64
+        assert img_request_body(reqs1[reqs1.len() - 1u64]).contains("\"max_tokens\":2048")
     }
     }
     }

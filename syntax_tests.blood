@@ -2,7 +2,7 @@ namespace kiwi
 
 test "syntax error reports line, column and source line" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let r = eval_js(h, "let x = 1;\nlet y = ;\nlet z = 3;", 2000u32)?
         let _ = dbg(r.clone())
@@ -16,7 +16,7 @@ test "syntax error reports line, column and source line" {
 
 test "template literal backticks are repaired only when the result parses" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let r = eval_js(h, "let s = `a ` b` c`; text(s);", 2000u32)?
         let _ = dbg(r.clone())
@@ -28,7 +28,7 @@ test "template literal backticks are repaired only when the result parses" {
 
 test "valid template literals are untouched and not repaired" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let r = eval_js(h, "let s = `plain template`; text(s);", 2000u32)?
         assert r.contains("\"ok\":true")
@@ -39,7 +39,7 @@ test "valid template literals are untouched and not repaired" {
 
 test "invalid scripts stay blocked with original error" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let r = eval_js(h, "let s = `unterminated`; let y = ;", 2000u32)?
         assert r.contains("\"ok\":false")
@@ -50,7 +50,7 @@ test "invalid scripts stay blocked with original error" {
 
 test "template interpolation markers are repaired when backticks alone do not parse" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let r = eval_js(h, "let s = `echo $${FOO:-bar}`; text(s);", 2000u32)?
         let _ = dbg(r.clone())
@@ -62,7 +62,7 @@ test "template interpolation markers are repaired when backticks alone do not pa
 
 test "multiline double-quoted string is repaired only when the result parses" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let r = eval_js(h, "let s = \"line1\nline2\"; text(s.length + ':' + s.indexOf('\\n'));", 2000u32)?
         assert r.contains("\"ok\":true")
@@ -73,7 +73,7 @@ test "multiline double-quoted string is repaired only when the result parses" {
 
 test "multiline string repair does not touch valid template literals" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let r = eval_js(h, "let s = \x60a\nb\x60; text(s.length);", 2000u32)?
         assert r.contains("\"ok\":true")
@@ -84,7 +84,7 @@ test "multiline string repair does not touch valid template literals" {
 
 test "unrepaired multiline string keeps error with a hint" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let r = eval_js(h, "let s = \"a\nb\"; let y = ;", 2000u32)?
         assert r.contains("\"ok\":false")
@@ -100,7 +100,7 @@ test "tools calls return promises supporting then and catch" {
         defer std.test.TempDir.close_quiet(move t)
         let f = std.test.TempDir.join(t, "p.txt")?
         let p = json_escape(f)
-        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let code = "const w = await tools.write({path: ${p}, content: \"alpha\\n\"}); const r = await tools.read({path: ${p}}).then(x => x); const bad = await tools.read({path: ${p}}).catch(e => 'caught'); const cyc = {}; cyc.self = cyc; const rej = await tools.read(cyc).catch(e => 'rejected'); text(typeof w + ':' + r.length + ':' + bad.length + ':' + rej)"
         let r = eval_js(h, code, 5000u32)?
@@ -113,7 +113,7 @@ test "tools calls return promises supporting then and catch" {
 
 test "multiline single-quoted string is repaired and preserves content" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let r = eval_js(h, "let s = 'a\nb'; text(s.length + ':' + s.charCodeAt(1));", 2000u32)?
         assert r.contains("\"ok\":true")
@@ -124,7 +124,7 @@ test "multiline single-quoted string is repaired and preserves content" {
 
 test "several multiline strings and escaped quotes in one script are repaired" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let code = "let a = \"x\ny\"; let b = 'p\nq'; let c = \"it's \\\"ok\\\"\nend\"; text(a.length + ':' + b.length + ':' + c.length + ':' + c.includes('\"ok\"'));"
         let r = eval_js(h, code, 2000u32)?
@@ -136,7 +136,7 @@ test "several multiline strings and escaped quotes in one script are repaired" {
 
 test "multiline JSON literal inside a JS string is repaired" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let code = "let j = \"{\n  \\\"a\\\": 1\n}\"; text(JSON.parse(j).a);"
         let r = eval_js(h, code, 2000u32)?
@@ -148,7 +148,7 @@ test "multiline JSON literal inside a JS string is repaired" {
 
 test "CRLF inside a multiline string becomes one newline escape" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let code = "let s = \"a\r\nb\"; text(s.length + ':' + s.charCodeAt(1));"
         let r = eval_js(h, code, 2000u32)?
@@ -160,7 +160,7 @@ test "CRLF inside a multiline string becomes one newline escape" {
 
 test "multiline string with dollar-brace text is repaired literally" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let dollar = "$"
         let code = "const s = \"echo ${dollar}{FOO}\nnext\"; text(s.length);"
@@ -173,7 +173,7 @@ test "multiline string with dollar-brace text is repaired literally" {
 
 test "valid scripts with regex, comments or line continuation are not repaired" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let r1 = eval_js(h, "let re = /[\"']/; let s = \"ok\"; text(re.test('\"') + ':' + s.length);", 2000u32)?
         assert r1.contains("\"ok\":true")
@@ -192,7 +192,7 @@ test "valid scripts with regex, comments or line continuation are not repaired" 
 
 test "unterminated string at end of script keeps error with string hint" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let r = eval_js(h, "let s = \"abc", 2000u32)?
         assert r.contains("\"ok\":false")
@@ -204,7 +204,7 @@ test "unterminated string at end of script keeps error with string hint" {
 
 test "multiline double-quoted string containing backticks and dollar-brace is repaired literally" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let dollar = "$"
         let code = "const md = \"# Title\nUse `code` and ${dollar}{FOO} here\"; text(md.length);"
@@ -217,7 +217,7 @@ test "multiline double-quoted string containing backticks and dollar-brace is re
 
 test "empty exception and rejected empty value keep a non-empty diagnostic" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+        let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let r1 = eval_js(h, "throw \"\";", 2000u32)?
         assert r1.contains("\"ok\":false")

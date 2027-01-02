@@ -11,3 +11,45 @@ test "subagent tool only appears at depth 0" {
     assert subagent_system_prompt().contains("subagent")
     assert system_prompt(0u64).contains("subagent")
 }
+test "parallel subagent tasks validate count, prompt and role before spawning" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
+        let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+        let evs = ""
+        let none: Vec<SubTask> = []
+        let r0 = run_parallel_subagents(cfg.clone(), none, 0u64, 0u64, "c", |kind: str, data: str| -> bool { std.text.push(mut evs, kind.clone()); true })
+        assert r0.contains("tasks is empty")
+        let four: Vec<SubTask> = []
+        four.push(SubTask { agent: "quick", prompt: "a" })
+        four.push(SubTask { agent: "quick", prompt: "b" })
+        four.push(SubTask { agent: "quick", prompt: "c" })
+        four.push(SubTask { agent: "quick", prompt: "d" })
+        let r4 = run_parallel_subagents(cfg.clone(), four, 0u64, 0u64, "c", |kind: str, data: str| -> bool { std.text.push(mut evs, kind.clone()); true })
+        assert r4.contains("at most 3 parallel tasks")
+        let blank: Vec<SubTask> = []
+        blank.push(SubTask { agent: "quick", prompt: "   " })
+        let r5 = run_parallel_subagents(cfg.clone(), blank, 0u64, 0u64, "c", |kind: str, data: str| -> bool { std.text.push(mut evs, kind.clone()); true })
+        assert r5.contains("tasks[0] missing prompt")
+        let badrole: Vec<SubTask> = []
+        badrole.push(SubTask { agent: "wizard", prompt: "x" })
+        let r6 = run_parallel_subagents(cfg.clone(), badrole, 0u64, 0u64, "c", |kind: str, data: str| -> bool { std.text.push(mut evs, kind.clone()); true })
+        assert r6.contains("unknown agent role")
+        assert evs.len() == 0u64
+    }
+}
+
+test "subagent tasks parse nested args wrapper and reject malformed items" {
+    let t = parse_subagent_tasks(r#"{"workflow":"parallel","args":{"tasks":[{"agent":"reviewer","prompt":"check","model":"m1","max_turns":3}]}}"#)
+    assert t.len() == 1u64
+    assert t[0].agent == "reviewer"
+    assert t[0].prompt == "check"
+    assert t[0].model == "m1"
+    assert t[0].max_turns == 3u64
+    // malformed JSON and non-array tasks never panic and yield nothing
+    let bad = parse_subagent_tasks(r#"{"tasks":"not-array"}"#)
+    assert bad.len() == 0u64
+    // Truncated JSON may yield the elements parsed so far, never a panic;
+    // agent.blood rejects non-JSON arguments before this parser is consulted.
+    let broken = parse_subagent_tasks(r#"{"tasks":[{"prompt":"ok"},"#)
+    assert broken.len() <= 1u64
+    assert !subagent_args_valid_json(r#"{"tasks":[{"prompt":"ok"},"#)
+}

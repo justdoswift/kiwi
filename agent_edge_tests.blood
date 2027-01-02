@@ -124,6 +124,35 @@ test "agent empty finish_reason retries five times then errors" {
     }
 }
 
+test "agent reports invalid subagent JSON args instead of missing prompt" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
+            std.sys.Env.TestControl.set("KIWI_RETRY_BASE_MS", "0")
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                let parts: Vec<str> = []
+                edge_sse(mut parts, edge_tool_body("subagent", "{tasks: [{agent:\"reviewer\", prompt:\"x\"}]}", "c1"))
+                edge_sse(mut parts, r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#)
+                parts.push("data: [DONE]\n\n".clone())
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, std.text.join(parts, ""))
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let evs = ""
+                let out = run_agent_ex_sink(cfg, "go", 1u64, 0u64, "", |kind: str, data: str| -> bool {
+                    if kind == "tool.end" || kind == "subagent.start" { std.text.push(mut evs, data.clone()) }
+                    true
+                }, -1)?
+                assert evs.contains("arguments were not valid JSON")
+                assert !evs.contains("missing prompt")
+                assert !evs.contains("subagent.start")
+                assert http.ClientStubCtrl.request_count() == 1u64
+            }
+        }
+    }
+}
+
 test "agent runs two tool calls in one turn and reports unknown tool" {
     provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
         let t = std.test.TempDir.with_prefix("kiwi")?

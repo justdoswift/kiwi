@@ -169,7 +169,7 @@ test "codemode scenario: background job + other work + wait_pid in one script" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const b = await tools.bash({command: \"echo bg-scn; sleep 0.3; echo bg-scn-done\", background: true}); const other = await tools.bash({command: \"echo other-work\"}); const w = await tools.bash({wait_pid: b.pid, timeout_ms: 5000}); text(JSON.stringify({pid: b.pid, other: other.output.trim(), out: w.output, code: w.exit_code, timed_out: w.timed_out}));"
             let r = eval_js(h, code, 10000u32)?
@@ -271,7 +271,7 @@ test "bash command that merely mentions a polling loop in a string is not refuse
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let p = "${dir}/poll.sh"
             let code = "const r = await tools.bash({command: \"echo 'while kill -0 1; do sleep 1; done' > ${p}\"}); text(r.output.trim());"
@@ -290,7 +290,7 @@ test "codemode polling refusal surfaces as tool error and wait_pid is the fallba
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const bad = await tools.bash({command: 'while kill -0 12345 2>/dev/null; do sleep 1; done'}); const b = await tools.bash({command: 'sleep 0.2; echo waited-ok', background: true}); const w = await tools.bash({wait_pid: b.pid, timeout_ms: 5000}); text([bad.is_error, bad.output.includes('refused'), bad.output.includes('wait_pid'), w.output.includes('waited-ok'), w.exit_code].join('|'));"
             let r = eval_js(h, code, 10000u32)?

@@ -97,11 +97,11 @@ pub fn eval_js(h: QjsHandle, code: str, timeout_ms: u32) -> str needs { Qjs } fa
 }
 
 pub fn version_text() -> str {
-    "kiwi 0.0.32"
+    "kiwi 0.0.33"
 }
 
 pub fn help_text() -> str {
-    let s = "kiwi 0.0.32 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
+    let s = "kiwi 0.0.33 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
     std.text.push(mut s, "Usage:\n")
     std.text.push(mut s, "  kiwi agent [--session <id>] [--resume <id>] [--max-turns N] <prompt> [max_turns]\n")
     std.text.push(mut s, "  kiwi chat <prompt>\n")
@@ -372,7 +372,11 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
             i += 1u64
         }
         if prompt.len() == 0u64 { prompt = "What is 2+2? Use codemode to compute it." }
-        let sdir = session_dir()
+        let sdir0 = session_dir()
+        let sub_role = env_or("KIWI_AGENT_ROLE", "")
+        // Parallel subagents run as child `kiwi agent` processes; their
+        // transcripts belong to the parent session, not the top-level list.
+        let sdir = if sub_role.len() > 0u64 && sdir0.len() > 0u64 { "${sdir0}/subagents" } else { sdir0.clone() }
         ensure_session_dir(sdir.clone())
         let sid = if session_id.len() > 0u64 { session_id.clone() } else { session_new_id() }
         let spath = if sdir.len() > 0u64 { session_path(sdir.clone(), sid.clone()) } else { "" }
@@ -385,7 +389,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std
             api_key: env_or("KIWI_API_KEY", "magpie"),
             model: env_or("KIWI_MODEL", "openkodo/deepseek-v4.1-flash-1214"),
             max_tokens: std.num.parse_u64(env_or("KIWI_MAX_TOKENS", "65536")) ?? 65536u64,
-            role: env_or("KIWI_AGENT_ROLE", ""),
+            role: sub_role.clone(),
         }
         provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited } {
             provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {

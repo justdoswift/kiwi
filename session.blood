@@ -23,6 +23,21 @@ pub fn session_path(dir: str, id: str) -> str {
     "${dir}/${id}.jsonl"
 }
 
+/// True when a session file's head begins with a subagent persona prompt.
+/// Parallel subagents used to persist their child transcripts in the shared
+/// session directory; session.list must not show them as top-level sessions.
+pub fn session_head_is_subagent(head: str) -> bool {
+    let ls = std.text.lines(head)
+    if ls.len() == 0u64 { return false }
+    let t = std.text.trim(ls[0].clone())
+    if !t.starts_with("{\"role\":\"system\"") { return false }
+    if t.contains("You are quick, a fast read-only scout subagent.") { return true }
+    if t.contains("You are worker, an implementation subagent.") { return true }
+    if t.contains("You are reviewer, a disciplined read-only review subagent.") { return true }
+    if t.contains("You are oracle, a deep analysis subagent for important or complex questions.") { return true }
+    false
+}
+
 /// Loads one message JSON object per line (blank lines skipped). Streams the
 /// file in 64KB chunks so a 20MB image-laden session is not held twice (file
 /// text + parsed lines) in memory.

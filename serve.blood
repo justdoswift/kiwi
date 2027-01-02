@@ -240,6 +240,9 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
             if e.name.ends_with(".jsonl") {
                 let p = "${dir}/${e.name}"
                 let scan = session_scan(p.clone())
+                // Child transcripts of parallel subagents are not top-level
+                // sessions; skip legacy files that still sit in this directory.
+                if session_head_is_subagent(scan.head.clone()) { continue }
                 let n = scan.lines
                 let title = session_title_head(scan.head.clone())
                 if title.len() == 0u64 {
@@ -355,7 +358,7 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
             base_url: env_or("KIWI_BASE_URL", "http://127.0.0.1:3425/v1"),
             api_key: env_or("KIWI_API_KEY", "magpie"),
             model: if req_model.len() > 0u64 { req_model.clone() } else { env_or("KIWI_MODEL", "openkodo/deepseek-v4.1-flash-1214") },
-            max_tokens: 8192u64,
+            max_tokens: std.num.parse_u64(env_or("KIWI_MAX_TOKENS", "65536")) ?? 65536u64,
         }
         let oc = compact_session(path.clone(), cfg, instructions.clone())
         if !oc.ok { return "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"压缩失败：模型未返回摘要，原上下文保留\"}" }
@@ -409,7 +412,7 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
             base_url: env_or("KIWI_BASE_URL", "http://127.0.0.1:3425/v1"),
             api_key: env_or("KIWI_API_KEY", "magpie"),
             model: if req_model.len() > 0u64 { req_model.clone() } else { env_or("KIWI_MODEL", "openkodo/deepseek-v4.1-flash-1214") },
-            max_tokens: 8192u64,
+            max_tokens: std.num.parse_u64(env_or("KIWI_MAX_TOKENS", "65536")) ?? 65536u64,
             reasoning_effort: req_think.clone(),
         }
         let imgs = try { c.opt_str("images")? ?? "" } catch { _ => "" }

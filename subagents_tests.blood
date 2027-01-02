@@ -56,6 +56,13 @@ test "subagent tasks parse top-level and workflow args" {
     assert t3.len() == 0u64
 }
 
+test "subagent args JSON validation rejects JS-style unquoted keys" {
+    assert subagent_args_valid_json("{\"prompt\":\"plain\"}")
+    assert subagent_args_valid_json("{\"tasks\":[{\"agent\":\"quick\",\"prompt\":\"a\"}]}")
+    assert !subagent_args_valid_json("{agent:\"reviewer\", prompt:\"x\"}")
+    assert !subagent_args_valid_json("")
+}
+
 test "sh_quote escapes single quotes" {
     assert sh_quote("a b") == "'a b'"
     assert sh_quote("it's") == "'it'\\''s'"

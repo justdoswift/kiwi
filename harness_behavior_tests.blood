@@ -11,7 +11,7 @@ test "hb A1 wait_pid combines stdout and stderr" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const dir = ${json_escape(dir.clone())}; const b = await tools.bash({command:'echo a1-out; echo a1-err 1>&2', background:true}); const w = await tools.bash({wait_pid:b.pid, timeout_ms:5000}); text([b.pid>0, w.exit_code, w.timed_out, w.output.includes('a1-out'), w.output.includes('a1-err')].join('|'));"
             let r = hb_eval(h, code)?
@@ -27,7 +27,7 @@ test "hb A2 wait_pid returns non-zero exit code" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const b = await tools.bash({command:'echo a2-fail; exit 9', background:true}); const w = await tools.bash({wait_pid:b.pid, timeout_ms:5000}); text([w.exit_code, w.timed_out, w.output.includes('a2-fail')].join('|'));"
             let r = hb_eval(h, code)?
@@ -43,7 +43,7 @@ test "hb A3 wait_pid times out with partial output then completes" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const b = await tools.bash({command:'echo a3-start; sleep 0.8; echo a3-end', background:true}); const w1 = await tools.bash({wait_pid:b.pid, timeout_ms:150}); const w2 = await tools.bash({wait_pid:b.pid, timeout_ms:5000}); text([w1.timed_out, w1.output.includes('a3-start'), w1.output.includes('still running'), w2.timed_out, w2.output.includes('a3-end'), w2.exit_code].join('|'));"
             let r = hb_eval(h, code)?
@@ -59,7 +59,7 @@ test "hb A4 wait_pid without command works" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const b = await tools.bash({command:'echo a4-marker', background:true}); const w = await tools.bash({wait_pid:b.pid}); text([typeof w.output, w.output.includes('a4-marker'), w.exit_code].join('|'));"
             let r = hb_eval(h, code)?
@@ -75,7 +75,7 @@ test "hb A5 wait_pid accepts timeout in seconds" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const b = await tools.bash({command:'sleep 0.4; echo a5-done', background:true}); const w = await tools.bash({wait_pid:b.pid, timeout:5}); text([w.exit_code, w.output.includes('a5-done'), w.timed_out].join('|'));"
             let r = hb_eval(h, code)?
@@ -91,7 +91,7 @@ test "hb A6 two concurrent background jobs are waited independently" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const b1 = await tools.bash({command:'sleep 0.3; echo j1; exit 3', background:true}); const b2 = await tools.bash({command:'sleep 0.1; echo j2; exit 0', background:true}); const w1 = await tools.bash({wait_pid:b1.pid, timeout_ms:5000}); const w2 = await tools.bash({wait_pid:b2.pid, timeout_ms:5000}); text([b1.pid !== b2.pid, w1.exit_code, w1.output.includes('j1'), w2.exit_code, w2.output.includes('j2')].join('|'));"
             let r = hb_eval(h, code)?
@@ -107,7 +107,7 @@ test "hb A7 wait_pid truncates large background output and saves full file" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const b = await tools.bash({command:'seq 0 2999 | sed s/^/bgline-/', background:true}); const w = await tools.bash({wait_pid:b.pid, timeout_ms:10000}); const full = await tools.read({path:w.full_output_path}); text([w.truncated, w.output.includes('bgline-0'), w.output.includes('bgline-2999'), full.includes('bgline-1500')].join('|'));"
             let r = hb_eval(h, code)?
@@ -123,7 +123,7 @@ test "hb A8 finished background job waited from a later codemode call" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let r1 = hb_eval(h, "const b = await tools.bash({command:'echo a8-done', background:true}); store('a8pid', b.pid); text('started');")?
             assert r1.contains("started")
@@ -141,7 +141,7 @@ test "hb A9 background job waited in a later call with other work between" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let _ = hb_eval(h, "const b = await tools.bash({command:'sleep 0.3; echo a9-done', background:true}); store('a9pid', b.pid); text('ok');")?
             let r2 = hb_eval(h, "const o = await tools.bash({command:'echo a9-other'}); const w = await tools.bash({wait_pid:load('a9pid'), timeout_ms:5000}); text([o.output.includes('a9-other'), w.output.includes('a9-done'), w.exit_code].join('|'));")?
@@ -157,7 +157,7 @@ test "hb A10 wait_pid on unknown pid does not hang" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let t0 = std.perf.now_ns()
             let r = hb_eval(h, "const w = await tools.bash({wait_pid: 999999, timeout_ms: 2000}); text([w.timed_out, w.exit_code, w.output.includes('no output')].join('|'));")?
@@ -175,14 +175,15 @@ test "hb B1 background job overlaps with foreground work in one script" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let t0 = std.perf.now_ns()
-            let code = "const b = await tools.bash({command:'sleep 1.0; echo b1-bg', background:true}); const o = await tools.bash({command:'sleep 0.4; echo b1-fg'}); const w = await tools.bash({wait_pid:b.pid, timeout_ms:5000}); text([o.output.includes('b1-fg'), w.output.includes('b1-bg'), w.exit_code].join('|'));"
+            let code = "const b = await tools.bash({command:'sleep 1.5; echo b1-bg', background:true}); const o = await tools.bash({command:'sleep 0.5; echo b1-fg'}); const w = await tools.bash({wait_pid:b.pid, timeout_ms:5000}); text([o.output.includes('b1-fg'), w.output.includes('b1-bg'), w.exit_code].join('|'));"
             let r = hb_eval(h, code)?
             let ms = (std.perf.now_ns() - t0) / 1000000u64
             assert r.contains("true|true|0")
-            assert ms < 1300u64
+            // Overlap takes ~1.5s; strictly sequential would be >= 2.0s.
+            assert ms < 1900u64
         }
     }
 }
@@ -194,14 +195,15 @@ test "hb B2 two background jobs plus foreground work wait together" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let t0 = std.perf.now_ns()
-            let code = "const b1 = await tools.bash({command:'sleep 0.7; echo b2-1', background:true}); const b2 = await tools.bash({command:'sleep 0.7; echo b2-2', background:true}); const o = await tools.bash({command:'echo b2-fg'}); const w1 = await tools.bash({wait_pid:b1.pid, timeout_ms:5000}); const w2 = await tools.bash({wait_pid:b2.pid, timeout_ms:5000}); text([o.output.includes('b2-fg'), w1.output.includes('b2-1'), w2.output.includes('b2-2'), w1.exit_code, w2.exit_code].join('|'));"
+            let code = "const b1 = await tools.bash({command:'sleep 1.0; echo b2-1', background:true}); const b2 = await tools.bash({command:'sleep 1.0; echo b2-2', background:true}); const o = await tools.bash({command:'echo b2-fg'}); const w1 = await tools.bash({wait_pid:b1.pid, timeout_ms:5000}); const w2 = await tools.bash({wait_pid:b2.pid, timeout_ms:5000}); text([o.output.includes('b2-fg'), w1.output.includes('b2-1'), w2.output.includes('b2-2'), w1.exit_code, w2.exit_code].join('|'));"
             let r = hb_eval(h, code)?
             let ms = (std.perf.now_ns() - t0) / 1000000u64
             assert r.contains("true|true|true|0|0")
-            assert ms < 1200u64
+            // Two 1.0s jobs overlap: ~1.0s, sequential would be >= 2.0s.
+            assert ms < 1800u64
         }
     }
 }
@@ -213,7 +215,7 @@ test "hb B3 background job overlaps independent file writes and reads" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const dir = ${json_escape(dir.clone())}; const b = await tools.bash({command:'sleep 0.4; echo b3-done', background:true}); await tools.write({path:dir+'/f1.txt', content:'b3-a'}); await tools.write({path:dir+'/f2.txt', content:'b3-b'}); const r1 = await tools.read({path:dir+'/f1.txt'}); const r2 = await tools.read({path:dir+'/f2.txt'}); const w = await tools.bash({wait_pid:b.pid, timeout_ms:5000}); text([r1.includes('b3-a'), r2.includes('b3-b'), w.output.includes('b3-done'), w.exit_code].join('|'));"
             let r = hb_eval(h, code)?
@@ -229,7 +231,7 @@ test "hb B4 background job result appears only after wait (ordering)" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const dir = ${json_escape(dir.clone())}; const b = await tools.bash({command:'sleep 0.3; echo b4-late > ' + dir + '/b4.txt', background:true}); const before = await tools.bash({command:'test -f ' + dir + '/b4.txt && echo exists || echo missing'}); const w = await tools.bash({wait_pid:b.pid, timeout_ms:5000}); const after = await tools.bash({command:'test -f ' + dir + '/b4.txt && echo exists || echo missing'}); text([before.output.includes('missing'), after.output.includes('exists'), w.exit_code].join('|'));"
             let r = hb_eval(h, code)?
@@ -245,7 +247,7 @@ test "hb B5 background failure reported while foreground work succeeds" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const b = await tools.bash({command:'sleep 0.2; echo b5-err 1>&2; exit 5', background:true}); const o = await tools.bash({command:'echo b5-ok'}); const w = await tools.bash({wait_pid:b.pid, timeout_ms:5000}); text([w.exit_code, w.output.includes('b5-err'), o.output.includes('b5-ok')].join('|'));"
             let r = hb_eval(h, code)?
@@ -261,7 +263,7 @@ test "hb B6 background wait timeout, other work, then wait again" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const b = await tools.bash({command:'sleep 0.6; echo b6-done', background:true}); const w1 = await tools.bash({wait_pid:b.pid, timeout_ms:150}); const o = await tools.bash({command:'echo b6-mid'}); const w2 = await tools.bash({wait_pid:b.pid, timeout_ms:5000}); text([w1.timed_out, o.output.includes('b6-mid'), w2.exit_code, w2.output.includes('b6-done')].join('|'));"
             let r = hb_eval(h, code)?
@@ -277,7 +279,7 @@ test "hb B7 large background output waited after foreground work" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const b = await tools.bash({command:'seq 0 2499 | sed s/^/b7line-/', background:true}); const o = await tools.bash({command:'echo b7-fg'}); const w = await tools.bash({wait_pid:b.pid, timeout_ms:10000}); text([w.truncated, w.output.includes('b7line-0'), w.output.includes('b7line-2499'), o.output.includes('b7-fg'), w.full_output_path.length > 0].join('|'));"
             let r = hb_eval(h, code)?
@@ -293,7 +295,7 @@ test "hb B8 background job with checklist and foreground step in one script" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const b = await tools.bash({command:'sleep 0.3; echo b8-build-ok', background:true}); const c = await tools.checklist({todos:[{text:'b8', status:'in_progress'}]}); const o = await tools.bash({command:'echo b8-step'}); const w = await tools.bash({wait_pid:b.pid, timeout_ms:5000}); text([c !== undefined && c !== null, o.output.includes('b8-step'), w.output.includes('b8-build-ok'), w.exit_code].join('|'));"
             let r = hb_eval(h, code)?
@@ -309,7 +311,7 @@ test "hb B9 background job overlaps foreground edit then verify" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const dir = ${json_escape(dir.clone())}; const p = dir + '/b9.txt'; const b = await tools.bash({command:'sleep 0.3; echo b9-done', background:true}); await tools.write({path:p, content:'b9-old'}); await tools.edit({path:p, old:'b9-old', new:'b9-new'}); const f = await tools.read({path:p}); const w = await tools.bash({wait_pid:b.pid, timeout_ms:5000}); text([f.includes('b9-new'), !f.includes('b9-old'), w.output.includes('b9-done'), w.exit_code].join('|'));"
             let r = hb_eval(h, code)?
@@ -325,7 +327,7 @@ test "hb B10 background failure then retry job in same script" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const b1 = await tools.bash({command:'sleep 0.2; echo b10-attempt; exit 1', background:true}); const w1 = await tools.bash({wait_pid:b1.pid, timeout_ms:5000}); const b2 = await tools.bash({command:'sleep 0.1; echo b10-retry-ok', background:true}); const w2 = await tools.bash({wait_pid:b2.pid, timeout_ms:5000}); text([w1.exit_code, w1.output.includes('b10-attempt'), w2.exit_code, w2.output.includes('b10-retry-ok')].join('|'));"
             let r = hb_eval(h, code)?
@@ -341,7 +343,7 @@ test "hb C1 Promise.all reads three files in one script" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const dir = ${json_escape(dir.clone())}; await Promise.all([tools.write({path:dir+'/a.txt', content:'c1-a'}), tools.write({path:dir+'/b.txt', content:'c1-b'}), tools.write({path:dir+'/c.txt', content:'c1-c'})]); const rs = await Promise.all([tools.read({path:dir+'/a.txt'}), tools.read({path:dir+'/b.txt'}), tools.read({path:dir+'/c.txt'})]); text(rs.map(x => x.trim()).join('|'));"
             let r = hb_eval(h, code)?
@@ -357,7 +359,7 @@ test "hb C2 Promise.all parallel bash commands overlap in time" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let t0 = std.perf.now_ns()
             let code = "const rs = await Promise.all([tools.bash({command:'sleep 0.25; echo c2-a'}), tools.bash({command:'sleep 0.25; echo c2-b'}), tools.bash({command:'sleep 0.25; echo c2-c'})]); text(rs.map(r => r.output.trim()).join('|'));"
@@ -376,7 +378,7 @@ test "hb C3 Promise.allSettled keeps other results when one edit fails" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const dir = ${json_escape(dir.clone())}; await tools.write({path:dir+'/f.txt', content:'c3-body'}); const rs = await Promise.allSettled([tools.edit({path:dir+'/f.txt', old:'missing-text', new:'x'}), tools.write({path:dir+'/g.txt', content:'c3-ok'}), tools.bash({command:'echo c3-bash'})]); const bad = rs[0].status === 'rejected' || (rs[0].value && rs[0].value.is_error === true); const g = await tools.read({path:dir+'/g.txt'}); text([bad, rs[1].status, rs[2].value.output.includes('c3-bash'), g.includes('c3-ok')].join('|'));"
             let r = hb_eval(h, code)?
@@ -392,7 +394,7 @@ test "hb C4 batch five writes then read them back in one script" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const dir = ${json_escape(dir.clone())}; const ps = [0,1,2,3,4].map(i => tools.write({path:dir+'/w'+i+'.txt', content:'c4-'+i})); await Promise.all(ps); const rs = await Promise.all([0,1,2,3,4].map(i => tools.read({path:dir+'/w'+i+'.txt'}))); text(rs.map(x => x.trim()).join('|'));"
             let r = hb_eval(h, code)?
@@ -408,7 +410,7 @@ test "hb C5 batch edits across three files in one script" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const dir = ${json_escape(dir.clone())}; await Promise.all([0,1,2].map(i => tools.write({path:dir+'/e'+i+'.txt', content:'c5-old-'+i}))); await Promise.all([0,1,2].map(i => tools.edit({path:dir+'/e'+i+'.txt', old:'c5-old-'+i, new:'c5-new-'+i}))); const rs = await Promise.all([0,1,2].map(i => tools.read({path:dir+'/e'+i+'.txt'}))); text(rs.map(x => x.trim()).join('|'));"
             let r = hb_eval(h, code)?
@@ -424,7 +426,7 @@ test "hb C6 batch search, read and bash in one script" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const dir = ${json_escape(dir.clone())}; await tools.write({path:dir+'/s.txt', content:'line one\\nneedle-c6 here\\nline three'}); const rs = await Promise.all([tools.search({pattern:'needle-c6', path:dir}), tools.read({path:dir+'/s.txt'}), tools.bash({command:'echo c6-bash'})]); text([JSON.stringify(rs[0]).includes('needle-c6'), rs[1].includes('needle-c6'), rs[2].output.includes('c6-bash')].join('|'));"
             let r = hb_eval(h, code)?
@@ -440,7 +442,7 @@ test "hb C7 dependent chain write-read-edit-read in one script" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const dir = ${json_escape(dir.clone())}; const p = dir + '/chain.txt'; await tools.write({path:p, content:'c7-old'}); const r1 = await tools.read({path:p}); await tools.edit({path:p, old:'c7-old', new:'c7-new'}); const r2 = await tools.read({path:p}); text([r1.includes('c7-old'), r2.includes('c7-new'), !r2.includes('c7-old')].join('|'));"
             let r = hb_eval(h, code)?
@@ -456,7 +458,7 @@ test "hb C8 Promise.allSettled captures bad read while good read succeeds" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const dir = ${json_escape(dir.clone())}; await tools.write({path:dir+'/good.txt', content:'c8-good'}); const rs = await Promise.allSettled([tools.read({path:dir+'/nope.txt'}), tools.read({path:dir+'/good.txt'})]); const bad = rs[0].status === 'rejected' || (rs[0].value && rs[0].value.is_error === true); text([bad, rs[1].status, rs[1].value.includes('c8-good')].join('|'));"
             let r = hb_eval(h, code)?
@@ -472,7 +474,7 @@ test "hb C9 batching with store and load across two codemode calls" {
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code1 = "const dir = ${json_escape(dir.clone())}; await tools.write({path:dir+'/c9.txt', content:'c9-body'}); store('c9path', dir + '/c9.txt'); text('stored');"
             let r1 = hb_eval(h, code1)?
@@ -509,7 +511,7 @@ test "hb C11 bash output over 600 bytes with multibyte text keeps eval output va
         let dir = std.test.TempDir.path(t)
         provide { std.sys.Env.Test } {
             std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
-            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? { assert false; return }
             defer Qjs.qjs_free(h)
             let code = "const r = await tools.bash({command:\"printf '发布后台任务像待办一样展示%.0s' {1..40}\"}); text(r.output.length > 600 ? 'ok' : 'short');"
             let r = hb_eval(h, code)?

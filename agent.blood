@@ -1121,12 +1121,15 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                     .None => "error: qjs_new failed",
                 }
             } else if tc.name == "subagent" {
-                let sprompt = arg_str(tc.arguments.clone(), "prompt") ?? ""
-                let smax = arg_u64(tc.arguments.clone(), "max_turns") ?? 0u64
-                let smodel = arg_str(tc.arguments.clone(), "model") ?? ""
-                let sagent = arg_str(tc.arguments.clone(), "agent") ?? ""
-                let tasks = parse_subagent_tasks(tc.arguments.clone())
-                if tasks.len() > 0u64 {
+                let sargs_raw = tc.arguments.clone()
+                let sprompt = arg_str(sargs_raw.clone(), "prompt") ?? ""
+                let smax = arg_u64(sargs_raw.clone(), "max_turns") ?? 0u64
+                let smodel = arg_str(sargs_raw.clone(), "model") ?? ""
+                let sagent = arg_str(sargs_raw.clone(), "agent") ?? ""
+                let tasks = parse_subagent_tasks(sargs_raw.clone())
+                if !subagent_args_valid_json(sargs_raw.clone()) {
+                    "{\"ok\":false,\"error\":\"subagent: arguments were not valid JSON; use strict JSON with quoted keys, e.g. {\\\"prompt\\\":\\\"...\\\"} or {\\\"tasks\\\":[{\\\"prompt\\\":\\\"...\\\"}]}\"}"
+                } else if tasks.len() > 0u64 {
                     let t_sub = std.perf.now_ns()
                     let par_out = run_parallel_subagents(cfg, tasks, budget_sec, t0_ns, tc.id.clone(), on_event)
                     let sub_ms = (std.perf.now_ns() - t_sub) / 1000000u64

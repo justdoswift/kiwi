@@ -156,6 +156,17 @@ pub fn parse_subagent_tasks(args: str) -> Vec<SubTask> {
     out
 }
 
+/// True when the raw tool arguments are a syntactically valid JSON document.
+/// Models occasionally emit JS-object style arguments with unquoted keys;
+/// those must be reported as invalid JSON, not as a missing prompt.
+pub fn subagent_args_valid_json(args: str) -> bool {
+    let ok = try {
+        let _ = std.json.format_pretty(args.clone())?
+        true
+    } catch { std.json.Bad { .. } => false }
+    ok
+}
+
 /// Single-quotes a string for /bin/sh.
 pub fn sh_quote(s: str) -> str {
     let out = "'"

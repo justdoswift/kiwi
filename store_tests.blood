@@ -2,7 +2,7 @@ namespace kiwi
 
 test "store and load persist across codemode calls" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(64 * 1024 * 1024, 512 * 1024) ?? return
+        let h = Qjs.qjs_new(64 * 1024 * 1024, 512 * 1024) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let r1 = eval_js(h, "store(\"k1\", {a: 1, b: [1,2,3]}); store(\"k2\", \"v\"); text(load(\"k1\").b.length);", 5000)?
         assert r1.contains("\"ok\":true")
@@ -16,7 +16,7 @@ test "store and load persist across codemode calls" {
 
 test "store rolls back when the script fails" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(64 * 1024 * 1024, 512 * 1024) ?? return
+        let h = Qjs.qjs_new(64 * 1024 * 1024, 512 * 1024) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let r1 = eval_js(h, "store(\"k\", 1); text(\"ok\");", 5000)?
         assert r1.contains("\"ok\":true")
@@ -29,7 +29,7 @@ test "store rolls back when the script fails" {
 
 test "store deletes with undefined and enforces limits" {
     provide { Qjs } {
-        let h = Qjs.qjs_new(64 * 1024 * 1024, 512 * 1024) ?? return
+        let h = Qjs.qjs_new(64 * 1024 * 1024, 512 * 1024) ?? { assert false; return }
         defer Qjs.qjs_free(h)
         let r1 = eval_js(h, "store(\"a\", 1); store(\"b\", 2); store(\"a\", undefined); text(load(\"a\") === undefined);", 5000)?
         assert r1.contains("true")
