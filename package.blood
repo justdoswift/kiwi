@@ -1,6 +1,6 @@
 Package {
     name: "kiwi"
-    version: "0.0.33"
+    version: "0.0.34"
     entry: "kiwi.main"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

@@ -162,6 +162,19 @@ test "prompts require background+wait_pid and batching independent calls" {
     assert sys.contains("Promise.all")
 }
 
+test "steer hint requires acting, checklist updates and final verification" {
+    let h = steer_hint()
+    assert h.contains("new requirement for the current task")
+    assert h.contains("Act on it now with tools")
+    assert h.contains("Do not stop after only acknowledging")
+    assert h.contains("tools.checklist")
+    assert h.contains("every requirement from both the original request and all interjections")
+    let cg = checklist_guidance()
+    assert cg.contains("interjections with new requirements")
+    assert cg.contains("Add every new requirement to the checklist")
+    assert system_prompt(0u64).contains("Add every new requirement to the checklist")
+}
+
 test "codemode scenario: background job + other work + wait_pid in one script" {
     provide { std.sys.Host, Qjs } {
         let t = std.test.TempDir.with_prefix("kiwi")?

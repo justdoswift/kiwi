@@ -130,13 +130,19 @@ pub fn checklist_guidance() -> str {
 - For a normal task that needs several distinct steps, create the checklist before starting with the whole plan: usually 3-8 short, verifiable items, and fewer for small tasks. This is part of ordinary work, not a separate plan mode.
 - In Sweet's default codemode environment, call it inside a codemode script: `const r = await tools.checklist({ todos: [{ text: "Read the code", status: "in_progress" }, { text: "Run tests", status: "pending" }] }); text(r);`. If a direct checklist tool is exposed, call that instead.
 - Every call sends the complete ordered list and replaces the previous list; statuses are pending, in_progress or completed. Keep exactly one in_progress while working, mark each item completed as soon as it is done, and update the list when the plan changes or clear it with todos: [].
+- The user may send interjections with new requirements while you are working. Add every new requirement to the checklist (keep unfinished items, mark finished ones completed) before continuing, so the checklist always covers all requirements.
 - Skip the checklist for trivial single-step requests and pure questions; never let maintaining it delay the actual work."##
 }
 
 /// Injected right before steered (interjection) user messages so the model
-/// answers the user's interjection directly instead of only continuing its plan.
+/// treats the interjection as a real new requirement: does the work with tools,
+/// folds it into the checklist, and never stops at a bare acknowledgment.
 pub fn steer_hint() -> str {
-    r##"The user sent an interjection (the next message) while you were working. Address it directly in your reply before continuing the previous task: answer their question or follow their new instruction, and acknowledge the change briefly."##
+    r##"The user sent an interjection (the next message) while you were working. It is a new requirement for the current task, not an optional side note.
+- Act on it now with tools: if it asks for a change, carry it out before you finish. Do not stop after only acknowledging it or promising to do it later.
+- If it is a question, answer it directly with evidence.
+- Before continuing, update the checklist with tools.checklist to add every new requirement from the interjection (keep unfinished items, mark finished ones completed), unless it is a pure question.
+- Before your final answer, verify that every requirement from both the original request and all interjections is actually done."##
 }
 
 pub fn progress_reminder() -> str {
