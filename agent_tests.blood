@@ -167,3 +167,133 @@ test "nested tool calls are reported live to the trace and the event stream" {
         assert text.contains("\"ms\":")
     }
 }
+
+
+test "agent trace records a repaired multiline string and the command runs" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        let sdir = "${dir}/sess"
+        let _ = std.sys.Fs.make_dir_all(sdir.clone()) ?? ()
+        let sp = "${sdir}/s.jsonl"
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                let code = "const r = await tools.bash({command: \"echo one\necho two\"}); text(r.output.trim());"
+                let args = "{\"code\":${json_escape(code)}}"
+                let delta = "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":${json_escape(args)}}}]}}]}"
+                let body = ""
+                std.text.push(mut body, agent_sse_line(delta))
+                std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#))
+                std.text.push(mut body, "data: [DONE]\n\n")
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body)
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let _ = run_agent_ex(cfg, "hi", 1u64, 0u64, sp.clone())?
+            }
+        }
+        let text = agent_find_trace(dir.clone())?
+        assert text.contains("\"type\":\"tool_call_end\"")
+        assert text.contains("\"repaired\":true")
+        assert text.contains("\"tool\":\"bash\"")
+        assert text.contains("\"repaired_calls\":1")
+        let saved = std.sys.Fs.read_text(sp.clone()) ?? ""
+        assert saved.contains("one\\ntwo")
+        let summary = std.sys.Fs.read_text("${dir}/summary.jsonl") ?? ""
+        assert summary.contains("\"repaired_calls\":1")
+    }
+}
+
+test "agent trace records a refused polling loop as a failed nested bash call" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        let sdir = "${dir}/sess"
+        let _ = std.sys.Fs.make_dir_all(sdir.clone()) ?? ()
+        let sp = "${sdir}/s.jsonl"
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                let code = r#"const r = await tools.bash({command: 'while kill -0 12345 2>/dev/null; do sleep 1; done'}); text(r.is_error + '|' + r.output.includes('refused') + '|' + r.output.includes('wait_pid'));"#
+                let args = "{\"code\":${json_escape(code)}}"
+                let delta = "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":${json_escape(args)}}}]}}]}"
+                let body = ""
+                std.text.push(mut body, agent_sse_line(delta))
+                std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#))
+                std.text.push(mut body, "data: [DONE]\n\n")
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body)
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let _ = run_agent_ex(cfg, "hi", 1u64, 0u64, sp.clone())?
+            }
+        }
+        let text = agent_find_trace(dir.clone())?
+        assert text.contains("\"type\":\"tool_call_end\"")
+        assert text.contains("\"tool\":\"bash\"")
+        assert text.contains("kill -0")
+        assert text.contains("\"ok\":false")
+        let saved = std.sys.Fs.read_text(sp.clone()) ?? ""
+        assert saved.contains("true|true|true")
+    }
+}
+
+test "agent trace records compaction that actually shrinks resumed history" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        let sdir = "${dir}/sess"
+        let _ = std.sys.Fs.make_dir_all(sdir.clone()) ?? ()
+        let sp = "${sdir}/s.jsonl"
+        let msgs: Vec<str> = []
+        msgs.push("{\"role\":\"system\",\"content\":\"sys\"}")
+        msgs.push("{\"role\":\"user\",\"content\":\"hello\"}")
+        let k = 0u64
+        while k < 20u64 {
+            let content = ""
+            std.text.push(mut content, "head-${std.text.show(k)}\n... [chars omitted] ...\n")
+            let j = 0u64
+            while content.len() < 5000u64 {
+                std.text.push(mut content, "old-row-${std.text.show(k)}-${std.text.show(j)}-xxxxxxxxxxxxxxxxxxxx\n")
+                j += 1u64
+            }
+            let id = "call_${std.text.show(k)}"
+            msgs.push("{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"${id}\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":\"{}\"}}]}")
+            msgs.push("{\"role\":\"tool\",\"tool_call_id\":\"${id}\",\"content\":${json_escape(content)}}")
+            k += 1u64
+        }
+        assert session_save(sp.clone(), msgs)
+        let size_before = std.sys.Fs.stat(sp.clone())?.len
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
+            std.sys.Env.TestControl.set("KIWI_COMPACT_AT_TOKENS", "100000")
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                let code = "text('ok');"
+                let args = "{\"code\":${json_escape(code)}}"
+                let delta = "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":${json_escape(args)}}}]}}]}"
+                let body = ""
+                std.text.push(mut body, agent_sse_line(delta))
+                std.text.push(mut body, agent_sse_line(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":200000,"completion_tokens":5}}"#))
+                std.text.push(mut body, "data: [DONE]\n\n")
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body)
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let _ = run_agent_ex(cfg, "continue", 2u64, 0u64, sp.clone())?
+            }
+        }
+        let text = agent_find_trace(dir.clone())?
+        let compact_line = ""
+        for line in std.text.lines(text.clone()) {
+            if line.contains("\"type\":\"compact\"") { compact_line = line.clone() }
+        }
+        assert compact_line.len() > 0u64
+        let cc = std.json.Cursor.new(std.bytes.of_str(compact_line.clone()))
+        let compacted = cc.opt_u64("compacted")? ?? 0u64
+        let cb = cc.opt_u64("chars_before")? ?? 0u64
+        let ca = cc.opt_u64("chars_after")? ?? 0u64
+        // keep_last is 16: turn 1 compacts 12 old tool results, turn 2 compacts 13.
+        assert compacted >= 12u64
+        assert ca < cb - 20000u64
+        let size_after = std.sys.Fs.stat(sp.clone())?.len
+        assert size_after < size_before
+    }
+}

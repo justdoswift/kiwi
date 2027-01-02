@@ -523,6 +523,7 @@ priv struct EvalInfo {
     ok: bool = false
     output: str = ""
     error: str = ""
+    repaired: bool = false
     calls: Vec<CallInfo> = []
 }
 
@@ -533,6 +534,7 @@ priv fn parse_eval(out: str) -> EvalInfo {
         if c.opt_bool("ok")? is .Some(v) { info.ok = v }
         if c.opt_str("output")? is .Some(v) { info.output = v }
         if c.opt_str("error")? is .Some(v) { info.error = v }
+        if c.opt_bool("repaired")? is .Some(v) { info.repaired = v }
         if c.opt_field("calls")? is .Some(calls) {
             let it = calls
             while it.next_elem()? is .Some(el) {
@@ -583,9 +585,16 @@ pub fn compact_tool_messages(mut msgs: Vec<str>, keep_last: u64, max_chars: u64)
             let role = c.opt_str("role")? ?? ""
             if role == "tool" {
                 let content = c.opt_str("content")? ?? ""
-                if content.len() > max_chars && !content.contains("chars omitted") {
+                // Fresh oversized results are clipped to max_chars; results that
+                // were already clipped carry "chars omitted" and are re-compressed
+                // to max_chars/2 so compaction actually shrinks old turns. The
+                // +100 hysteresis keeps repeated passes idempotent.
+                let already = content.contains("chars omitted")
+                let target = if already { max_chars / 2u64 } else { max_chars }
+                let over = if already { content.len() > target + 100u64 } else { content.len() > max_chars }
+                if over {
                     let id = c.opt_str("tool_call_id")? ?? ""
-                    let clipped = clip_middle(content, max_chars)
+                    let clipped = clip_middle(content, target)
                     msgs[i] = "{\"role\":\"tool\",\"tool_call_id\":${json_escape(id)},\"content\":${json_escape(clipped)}}"
                     1u64
                 } else { 0u64 }
@@ -826,6 +835,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     let total_prompt = 0u64
     let total_completion = 0u64
     let total_tool_calls = 0u64
+    let total_repaired = 0u64
     let total_nested = 0u64
     let total_nested_ms = 0u64
     let total_tool_ms = 0u64
@@ -1216,7 +1226,10 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
             let clipped = clip_middle(content.clone(), 60000u64)
             let oc = json_escape(clipped)
             let event_out = if ei.ok { oc.clone() } else { json_escape(clip_middle(ei.output.clone(), 60000u64)) }
-            trace_emit(mut tr, "tool_call_end", "\"turn\":${std.text.show(turn)},\"id\":${esc_id},\"name\":${esc_name},\"duration_ms\":${std.text.show(tool_ms)},\"ok\":${oks},\"output_chars\":${std.text.show(ei.output.len())},\"error\":${esc_err},\"nested\":[${nested_str}]")
+            // Record syntax auto-repair so trace analysis can count how often a
+            // model writes code the host had to fix (backticks or multi-line strings).
+            let rep_field = if ei.repaired { total_repaired += 1u64; ",\"repaired\":true" } else { "" }
+            trace_emit(mut tr, "tool_call_end", "\"turn\":${std.text.show(turn)},\"id\":${esc_id},\"name\":${esc_name},\"duration_ms\":${std.text.show(tool_ms)},\"ok\":${oks},\"output_chars\":${std.text.show(ei.output.len())},\"error\":${esc_err}${rep_field},\"nested\":[${nested_str}]")
             if !on_event("tool.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"id\":${esc_id},\"name\":${esc_name},\"ok\":${oks},\"duration_ms\":${std.text.show(tool_ms)},\"output\":${event_out},\"error\":${esc_err},\"nested\":[${nested_str.clone()}]") { error_msg = "aborted"; break }
             let cid = esc_id
             let img_notes = ""
@@ -1264,9 +1277,9 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     poll_bg_jobs(mut bg_jobs, on_event)
     let elapsed = trace_elapsed_ms(tr)
     let _ = on_event("run.end", "\"depth\":${std.text.show(depth)},\"turns\":${std.text.show(turn)},\"elapsed_ms\":${std.text.show(elapsed)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"tool_calls\":${std.text.show(total_tool_calls)},\"nested_tool_calls\":${std.text.show(total_nested)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}")
-    trace_emit(mut tr, "trace_end", "\"elapsed_ms\":${std.text.show(elapsed)},\"turns\":${std.text.show(turn)},\"requests\":${std.text.show(turn)},\"tool_calls\":${std.text.show(total_tool_calls)},\"nested_tool_calls\":${std.text.show(total_nested)},\"request_ms\":${std.text.show(total_request_ms)},\"tool_ms\":${std.text.show(total_tool_ms)},\"nested_ms\":${std.text.show(total_nested_ms)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}")
+    trace_emit(mut tr, "trace_end", "\"elapsed_ms\":${std.text.show(elapsed)},\"turns\":${std.text.show(turn)},\"requests\":${std.text.show(turn)},\"tool_calls\":${std.text.show(total_tool_calls)},\"repaired_calls\":${std.text.show(total_repaired)},\"nested_tool_calls\":${std.text.show(total_nested)},\"request_ms\":${std.text.show(total_request_ms)},\"tool_ms\":${std.text.show(total_tool_ms)},\"nested_ms\":${std.text.show(total_nested_ms)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}")
     if tr.enabled {
-        let summary = "{\"type\":\"session_summary\",\"mode\":\"agent\",\"trace_file\":${json_escape(tr.path.clone())},\"model\":${json_escape(cfg.model)},\"elapsed_ms\":${std.text.show(elapsed)},\"turns\":${std.text.show(turn)},\"requests\":${std.text.show(turn)},\"tool_calls\":${std.text.show(total_tool_calls)},\"nested_tool_calls\":${std.text.show(total_nested)},\"request_ms\":${std.text.show(total_request_ms)},\"tool_ms\":${std.text.show(total_tool_ms)},\"nested_ms\":${std.text.show(total_nested_ms)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}}\n"
+        let summary = "{\"type\":\"session_summary\",\"mode\":\"agent\",\"trace_file\":${json_escape(tr.path.clone())},\"model\":${json_escape(cfg.model)},\"elapsed_ms\":${std.text.show(elapsed)},\"turns\":${std.text.show(turn)},\"requests\":${std.text.show(turn)},\"tool_calls\":${std.text.show(total_tool_calls)},\"repaired_calls\":${std.text.show(total_repaired)},\"nested_tool_calls\":${std.text.show(total_nested)},\"request_ms\":${std.text.show(total_request_ms)},\"tool_ms\":${std.text.show(total_tool_ms)},\"nested_ms\":${std.text.show(total_nested_ms)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}}\n"
         trace_append_summary(log_dir.clone(), summary)
     }
     if error_msg.len() > 0u64 { return "error: ${error_msg}" }

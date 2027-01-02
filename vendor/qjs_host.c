@@ -592,6 +592,92 @@ static char *try_repair_template_backticks(JSContext *ctx, const char *code, siz
     return try_repair_template_literal(ctx, code, len, 1);
 }
 
+// Repair raw newlines inside single/double-quoted string literals: JS strings
+// cannot span lines, so a shell command or JSON snippet pasted with real
+// newlines fails with "unexpected end of string". Each raw newline inside a
+// '...' or "..." literal becomes a \n escape. Comments and template literals
+// are copied untouched (0x60 is a backtick). A script is changed only when the
+// whole result compiles; valid scripts are never touched.
+static char *try_repair_multiline_string(JSContext *ctx, const char *code, size_t len) {
+    char *cand = (char *)malloc(len * 2 + 64);
+    if (!cand) return NULL;
+    size_t w = 0;
+    int changed = 0;
+    size_t i = 0;
+    while (i < len) {
+        char c = code[i];
+        if (c == '/' && i + 1 < len && code[i + 1] == '/') {
+            while (i < len && code[i] != '\n') cand[w++] = code[i++];
+            continue;
+        }
+        if (c == '/' && i + 1 < len && code[i + 1] == '*') {
+            cand[w++] = code[i++];
+            cand[w++] = code[i++];
+            while (i < len) {
+                if (code[i] == '*' && i + 1 < len && code[i + 1] == '/') {
+                    cand[w++] = code[i++];
+                    cand[w++] = code[i++];
+                    break;
+                }
+                cand[w++] = code[i++];
+            }
+            continue;
+        }
+        if (c == 0x60) {
+            cand[w++] = code[i++];
+            while (i < len) {
+                char t = code[i];
+                if (t == '\\' && i + 1 < len) {
+                    cand[w++] = code[i++];
+                    cand[w++] = code[i++];
+                    continue;
+                }
+                cand[w++] = code[i++];
+                if (t == 0x60) break;
+            }
+            continue;
+        }
+        if (c == '\'' || c == '"') {
+            char q = c;
+            cand[w++] = code[i++];
+            while (i < len) {
+                char t = code[i];
+                if (t == '\\' && i + 1 < len) {
+                    cand[w++] = code[i++];
+                    cand[w++] = code[i++];
+                    continue;
+                }
+                if (t == q) {
+                    cand[w++] = code[i++];
+                    break;
+                }
+                if (t == '\n') {
+                    cand[w++] = '\\';
+                    cand[w++] = 'n';
+                    i++;
+                    changed = 1;
+                    continue;
+                }
+                if (t == '\r') { i++; continue; }
+                cand[w++] = code[i++];
+            }
+            continue;
+        }
+        cand[w++] = code[i++];
+    }
+    cand[w] = 0;
+    if (!changed) { free(cand); return NULL; }
+    JSValue c2 = compile_wrapped(ctx, cand, w);
+    if (!JS_IsException(c2)) {
+        JS_FreeValue(ctx, c2);
+        return cand;
+    }
+    JSValue e = JS_GetException(ctx); JS_FreeValue(ctx, e);
+    free(cand);
+    return NULL;
+}
+
+
 static void append_syntax_error_json(QjsHost *dst, JSContext *ctx, JSValueConst exc, const char *code, size_t code_len) {
     const char *raw = JS_ToCString(ctx, exc);
     const char *msg = raw ? raw : "syntax error";
@@ -607,6 +693,7 @@ static void append_syntax_error_json(QjsHost *dst, JSContext *ctx, JSValueConst 
     if (!has_col || col < 1) col = 1;
     char linetext[512];
     get_line_text(code, code_len, user_line, linetext, sizeof linetext);
+    int strhint = (strstr(msg, "unexpected end of string") != NULL || strstr(msg, "unterminated string") != NULL);
     int hint = 0;
     if (strchr(code, '`') != NULL) {
         if (strstr(msg, "unexpected end") || strstr(msg, "unterminated") || strstr(msg, "unexpected token") || strstr(msg, "expecting") || strstr(msg, "Unexpected") || strstr(msg, "invalid")) hint = 1;
@@ -623,7 +710,10 @@ static void append_syntax_error_json(QjsHost *dst, JSContext *ctx, JSValueConst 
     snprintf(extra, sizeof extra, ",\"line\":%d,\"column\":%d,\"source\":", user_line, col);
     out_append(dst, extra, strlen(extra));
     json_escape(dst, linetext, strlen(linetext));
-    if (hint) {
+    if (strhint) {
+        const char *h2 = ",\"hint\":\"Likely cause: a single- or double-quoted string literal contains a raw newline (JS strings cannot span lines). Keep the command on one line, escape newlines as \\\\n, or use a template literal (backticks); prefer tools.write for multi-line content.\"";
+        out_append(dst, h2, strlen(h2));
+    } else if (hint) {
         const char *h = ",\"hint\":\"Likely cause: an unescaped template-string backtick or ${} inside embedded Markdown/Python/code. Escape literal backticks as \\\\` and interpolation as \\\\${}, or pass the content through tools.write/tools.edit without a template literal.\"";
         out_append(dst, h, strlen(h));
     }
@@ -645,6 +735,12 @@ static int32_t qjs_eval_core(QjsHost *h, const char *code, size_t code_len, uint
     if (JS_IsException(compiled)) {
         JSValue orig_exc = JS_GetException(h->ctx);
         char *fixed = try_repair_template_backticks(h->ctx, code, code_len);
+        if (!fixed) {
+            const char *m0 = JS_ToCString(h->ctx, orig_exc);
+            int str_end = m0 && (strstr(m0, "unexpected end of string") || strstr(m0, "unterminated string"));
+            if (m0) JS_FreeCString(h->ctx, m0);
+            if (str_end) fixed = try_repair_multiline_string(h->ctx, code, code_len);
+        }
         if (fixed) {
             JSValue c2 = compile_wrapped(h->ctx, fixed, strlen(fixed));
             if (!JS_IsException(c2)) {

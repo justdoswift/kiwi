@@ -134,6 +134,39 @@ priv fn kills_host_app(command: str) -> bool {
     c.contains("pkill") || c.contains("killall") || c.contains("kill -") || c.contains("kill $(") || c.contains("xargs kill")
 }
 
+/// True for foreground polling loops like `while kill -0 PID; do sleep N; done`
+/// or `until pgrep ...; do sleep N; done` that wait for a background process.
+/// tools.bash has background: true + wait_pid which blocks once and returns the
+/// log and exit code; a sleep loop burns a tool call and hides progress.
+priv fn is_process_wait_loop(command: str) -> bool {
+    let c = command.clone()
+    if !c.contains("sleep ") { return false }
+    if !(c.contains("kill -0") || c.contains("pgrep")) { return false }
+    // Writing a script that contains a wait loop (heredoc, cat >, echo '...') is
+    // not waiting: the loop only runs when that script is executed later.
+    if c.contains("<<") { return false }
+    for kw in ["while ", "until "] {
+        let from = 0u64
+        while from < c.len() {
+            let hit = try { c.find_from(kw, from)? } catch { NotFound { .. } => break }
+            // The keyword must start a command (start of string, or after a newline,
+            // ';', '&', '|', '(', '{' possibly with spaces), not sit inside quotes.
+            let at_cmd = hit == 0u64
+            if !at_cmd {
+                let j = hit
+                while j > 0u64 && c.byte(j - 1u64) == 32u8 { j -= 1u64 }
+                if j == 0u64 { at_cmd = true } else {
+                    let b = c.byte(j - 1u64)
+                    at_cmd = b == 10u8 || b == 59u8 || b == 38u8 || b == 124u8 || b == 40u8 || b == 123u8
+                }
+            }
+            if at_cmd { return true }
+            from = hit + kw.len()
+        }
+    }
+    false
+}
+
 pub fn tool_bash(args: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let timeout_arg = arg_u64(args, "timeout_ms") ?? 0u64
     if timeout_arg == 0u64 {
@@ -148,6 +181,9 @@ pub fn tool_bash(args: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.
         return err_json("bash: refused — this command kills the app hosting this session (Candy) or its kiwi process, which cuts this reply off mid-turn and makes the window flash away. Install the new build without killing it and ask the user to quit and reopen Candy, or use a detached helper that waits until this turn ends.")
     }
     let background = arg_bool(args, "background") ?? false
+    if !background && is_process_wait_loop(command.clone()) {
+        return err_json("bash: refused — do not wait with a `while kill -0 PID; do sleep N; done` polling loop. Start the job with tools.bash({command, background: true}), then block once with tools.bash({wait_pid: PID, timeout_ms}); it returns the log output and exit code when the job exits. For a job already running, pass its pid to wait_pid.")
+    }
     if background {
         let dir = output_dir()
         let _ = std.sys.Fs.make_dir_all(dir.clone()) ?? ()

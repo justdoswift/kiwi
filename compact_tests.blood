@@ -21,6 +21,32 @@ test "compact_tool_messages shrinks old tool results and keeps pairing" {
     assert msgs.len() == 6u64
 }
 
+test "compact_tool_messages re-compresses already clipped tool results" {
+    let msgs: Vec<str> = []
+    msgs.push("{\"role\":\"system\",\"content\":\"s\"}")
+    msgs.push("{\"role\":\"user\",\"content\":\"u\"}")
+    let big = ""
+    for i in 0..3000u64 { std.text.push(mut big, "line-${std.text.show(i)}\n") }
+    let bigj = json_escape(big.clone())
+    msgs.push("{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":\"{}\"}}]}")
+    msgs.push("{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":${bigj}}")
+    msgs.push("{\"role\":\"assistant\",\"content\":\"mid\"}")
+    msgs.push("{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":${bigj}}")
+    let n1 = compact_tool_messages(mut msgs, 2u64, 500u64)
+    assert n1 == 1u64
+    let len1 = msgs[3].len()
+    assert msgs[3].contains("chars omitted")
+    let n2 = compact_tool_messages(mut msgs, 2u64, 500u64)
+    assert n2 == 1u64
+    assert msgs[3].len() < len1
+    assert msgs[3].contains("tool_call_id")
+    assert msgs[3].contains("c1")
+    // Idempotent: once re-compressed, further passes leave it alone.
+    let n3 = compact_tool_messages(mut msgs, 2u64, 500u64)
+    assert n3 == 0u64
+    assert msgs.len() == 6u64
+}
+
 test "sanitize_image_line replaces only older image blocks" {
     let img1 = "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}"
     let img2 = "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,BBBBBBBB\"}}"
@@ -182,4 +208,113 @@ test "compaction archive keeps transcript visible to the UI" {
         assert tail.lines.contains("上下文已压缩")
         assert session_load(p.clone()).len() == 2u64
     }
+}
+
+
+test "compact_tool_messages shrinks a mixed realistic session to a fixed point" {
+    let msgs: Vec<str> = []
+    msgs.push("{\"role\":\"system\",\"content\":\"s\"}")
+    msgs.push("{\"role\":\"user\",\"content\":\"u\"}")
+    let sizes = [300u64, 3500u64, 5000u64, 4100u64, 9000u64, 2500u64, 6000u64, 3200u64]
+    let k = 0u64
+    while k < sizes.len() {
+        let content = ""
+        let marked = k == 3u64 || k == 4u64
+        if marked { std.text.push(mut content, "already-clipped-${std.text.show(k)}\n... [chars omitted] ...\n") }
+        let j = 0u64
+        while content.len() < sizes[k] {
+            std.text.push(mut content, "row-${std.text.show(k)}-${std.text.show(j)}-xxxxxxxxxxxxxxxxxxxx\n")
+            j += 1u64
+        }
+        let id = "call_${std.text.show(k)}"
+        msgs.push("{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"${id}\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":\"{}\"}}]}")
+        msgs.push("{\"role\":\"tool\",\"tool_call_id\":\"${id}\",\"content\":${json_escape(content)}}")
+        k += 1u64
+    }
+    // 2 + 8*2 = 18 messages; keep_last 4 leaves tool messages for k=0..5 inside the compacted range.
+    let keep_last = 4u64
+    let n = msgs.len()
+    let before_total = std.text.join(msgs, ",").len()
+    let last_before = msgs[n - 1u64].clone()
+    let k0_before = msgs[3].clone()
+    let k1_before = msgs[5].clone()
+    let k2_before = msgs[7].len()
+    let passes = 0u64
+    let total_changed = 0u64
+    while passes < 5u64 {
+        let c = compact_tool_messages(mut msgs, keep_last, 4000u64)
+        if c == 0u64 { break }
+        total_changed += c
+        passes += 1u64
+    }
+    let after_total = std.text.join(msgs, ",").len()
+    // fresh 5000 -> 4000 (pass 1) -> 2000 (pass 2); marked 4100/9000 -> 2000 in pass 1.
+    assert passes == 2u64
+    assert total_changed == 4u64
+    assert after_total < before_total - 8000u64
+    assert msgs.len() == n
+    assert msgs[n - 1u64] == last_before
+    // small and under-threshold results untouched
+    assert msgs[3] == k0_before
+    assert msgs[5] == k1_before
+    // oversized results shrank and kept their pairing id
+    assert msgs[7].len() < k2_before
+    assert msgs[7].contains("chars omitted")
+    assert msgs[7].contains("call_2")
+    assert msgs[9].contains("call_3")
+    assert msgs[11].contains("call_4")
+    // last four messages (assistant k=6/tool k=6, assistant k=7/tool k=7) untouched
+    assert msgs[15].contains("row-6-")
+    assert msgs[17].contains("row-7-")
+}
+
+test "compact_tool_messages keeps multibyte content valid JSON with the original id" {
+    let msgs: Vec<str> = []
+    msgs.push("{\"role\":\"system\",\"content\":\"s\"}")
+    msgs.push("{\"role\":\"user\",\"content\":\"u\"}")
+    let big = ""
+    for i in 0..400u64 { std.text.push(mut big, "第${std.text.show(i)}行：中文内容测试，包含标点符号。\n") }
+    msgs.push("{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":\"{}\"}}]}")
+    msgs.push("{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":${json_escape(big)}}")
+    msgs.push("{\"role\":\"assistant\",\"content\":\"mid\"}")
+    msgs.push("{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":\"small\"}")
+    let n1 = compact_tool_messages(mut msgs, 2u64, 500u64)
+    assert n1 == 1u64
+    assert msgs[3].contains("chars omitted")
+    assert msgs[3].contains("中文内容测试")
+    let parsed = try {
+        let cc = std.json.Cursor.new(std.bytes.of_str(msgs[3].clone()))
+        let role = cc.opt_str("role")? ?? ""
+        let id = cc.opt_str("tool_call_id")? ?? ""
+        let content = cc.opt_str("content")? ?? ""
+        "${role}|${id}|${content}"
+    } catch { std.json.Bad { .. } => "bad" }
+    assert parsed.starts_with("tool|c1|")
+    assert parsed.contains("chars omitted")
+    // small message untouched
+    assert msgs[5].contains("small")
+}
+
+test "compact_tool_messages respects max_chars boundary and marker text" {
+    let exact = ""
+    for i in 0..100u64 { std.text.push(mut exact, "0123456789") }
+    let over = "${exact}X"
+    let msgs: Vec<str> = []
+    msgs.push("{\"role\":\"system\",\"content\":\"s\"}")
+    msgs.push("{\"role\":\"user\",\"content\":\"u\"}")
+    msgs.push("{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":\"{}\"}}]}")
+    msgs.push("{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":${json_escape(exact.clone())}}")
+    msgs.push("{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":\"{}\"}}]}")
+    msgs.push("{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":${json_escape(over.clone())}}")
+    msgs.push("{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c3\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":\"{}\"}}]}")
+    msgs.push("{\"role\":\"tool\",\"tool_call_id\":\"c3\",\"content\":\"note: chars omitted here\"}")
+    let n = compact_tool_messages(mut msgs, 2u64, 1000u64)
+    assert n == 1u64
+    // exactly max_chars is untouched
+    assert msgs[3].contains("0123456789")
+    assert !msgs[3].contains("chars omitted")
+    // one char over gets clipped
+    assert msgs[5].contains("chars omitted")
+    // tiny content that happens to mention the marker is untouched
+    assert msgs[7].contains("note: chars omitted here")
 }

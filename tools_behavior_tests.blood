@@ -118,6 +118,36 @@ test "bash wait_pid times out while running, then succeeds on a second wait" {
     }
 }
 
+test "bash refuses foreground sleep polling loops and points to wait_pid" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
+            let r = tool_dispatch("bash", r#"{"command":"while kill -0 12345 2>/dev/null; do sleep 1; done; echo done"}"#)
+            assert r.contains("refused")
+            assert r.contains("wait_pid")
+            assert r.contains("background: true")
+            let r2 = tool_dispatch("bash", r#"{"command":"until pgrep -f foo >/dev/null; do sleep 2; done"}"#)
+            assert r2.contains("refused")
+            // Ordinary short sleeps and retry loops are untouched.
+            let r3 = tool_dispatch("bash", r#"{"command":"sleep 0.1; echo short-ok"}"#)
+            assert r3.contains("short-ok")
+            assert r3.contains("\"exit_code\":0")
+            let r4 = tool_dispatch("bash", r#"{"command":"for i in 1 2; do sleep 0.1; echo loop-ok; done"}"#)
+            assert r4.contains("loop-ok")
+            // Background jobs and wait_pid still work.
+            let bg = tool_dispatch("bash", r#"{"command":"sleep 0.2; echo bg-ok","background":true}"#)
+            assert bg.contains("\"background\":true")
+            let pid = arg_u64(bg.clone(), "pid") ?? 0u64
+            assert pid > 0u64
+            let w = tool_dispatch("bash", "{\"wait_pid\":${std.text.show(pid)},\"timeout_ms\":5000}")
+            assert w.contains("bg-ok")
+        }
+    }
+}
+
 test "prompts require background+wait_pid and batching independent calls" {
     let b = batching_guidance()
     assert b.contains("Promise.all")
@@ -175,5 +205,97 @@ test "bash refuses to kill the app hosting the session" {
         assert r.contains("refused")
         let ok = tool_dispatch("bash", r#"{"command":"echo still-fine"}"#)
         assert ok.contains("still-fine")
+    }
+}
+
+
+test "bash polling refusal covers common loop shapes but not legitimate scripts" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
+            let r1 = tool_dispatch("bash", r#"{"command":"while kill -0 99999 2>/dev/null; do sleep 2; done; tail -3 /tmp/build.log"}"#)
+            assert r1.contains("refused")
+            assert r1.contains("wait_pid")
+            let r2 = tool_dispatch("bash", r#"{"command":"until ! pgrep -f 'swift build' >/dev/null; do sleep 1; done"}"#)
+            assert r2.contains("refused")
+            let r3 = tool_dispatch("bash", r#"{"command":"while kill -0 $PID 2>/dev/null; do sleep 1; done"}"#)
+            assert r3.contains("refused")
+            // bounded for-loop probe (3 tries) is not an open-ended wait
+            let r4 = tool_dispatch("bash", r#"{"command":"for i in 1 2 3; do pgrep -f xcodebuild >/dev/null && break; sleep 0.05; done; echo probe-ok"}"#)
+            assert r4.contains("probe-ok")
+            let r5 = tool_dispatch("bash", r#"{"command":"for i in 1 2 3; do sleep 0.05; done; echo done-five"}"#)
+            assert r5.contains("done-five")
+            let r6 = tool_dispatch("bash", r#"{"command":"for pid in $(ps aux | grep -v grep | awk '{print $2}'); do echo $pid; done; sleep 0.05; echo relaunch-ok"}"#)
+            assert r6.contains("relaunch-ok")
+            let r7 = tool_dispatch("bash", r#"{"command":"for i in 1 2; do sleep 0.05; echo try-$i; done"}"#)
+            assert r7.contains("try-2")
+            let r8 = tool_dispatch("bash", r#"{"command":"while kill -0 99999 2>/dev/null; do sleep 0.05; done; echo bgdone","background":true}"#)
+            assert r8.contains("\"background\":true")
+            // writing a wait-loop script via heredoc is not refused (it is not waiting yet)
+            let r9 = tool_dispatch("bash", r#"{"command":"cat > /tmp/kiwi-wait-probe.sh <<'EOF'\nwhile kill -0 $PID 2>/dev/null; do sleep 1; done\nEOF\necho wrote-script"}"#)
+            assert r9.contains("wrote-script")
+            // chained wait after && is still a polling loop
+            let r10 = tool_dispatch("bash", r#"{"command":"cd /tmp && while pgrep -f 'swift build' >/dev/null 2>&1; do sleep 3; done; echo tail"}"#)
+            assert r10.contains("refused")
+        }
+    }
+}
+
+test "bash wait_pid after a refused polling loop works as the replacement" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
+            let bg = tool_dispatch("bash", r#"{"command":"echo build-step-1; sleep 0.2; echo build-step-2","background":true}"#)
+            let pid = arg_u64(bg.clone(), "pid") ?? 0u64
+            assert pid > 0u64
+            let refused = tool_dispatch("bash", "{\"command\":\"while kill -0 ${std.text.show(pid)} 2>/dev/null; do sleep 1; done\"}")
+            assert refused.contains("refused")
+            let w = tool_dispatch("bash", "{\"wait_pid\":${std.text.show(pid)},\"timeout_ms\":5000}")
+            assert w.contains("build-step-1")
+            assert w.contains("build-step-2")
+            assert w.contains("\"exit_code\":0")
+        }
+    }
+}
+
+test "bash command that merely mentions a polling loop in a string is not refused" {
+    provide { std.sys.Host, Qjs } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            defer Qjs.qjs_free(h)
+            let p = "${dir}/poll.sh"
+            let code = "const r = await tools.bash({command: \"echo 'while kill -0 1; do sleep 1; done' > ${p}\"}); text(r.output.trim());"
+            let out = eval_js(h, code, 5000u32)?
+            assert out.contains("\"ok\":true")
+            let f = std.sys.Fs.read_text(p.clone()) ?? ""
+            assert f.contains("while kill -0 1; do sleep 1; done")
+        }
+    }
+}
+
+test "codemode polling refusal surfaces as tool error and wait_pid is the fallback" {
+    provide { std.sys.Host, Qjs } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            defer Qjs.qjs_free(h)
+            let code = "const bad = await tools.bash({command: 'while kill -0 12345 2>/dev/null; do sleep 1; done'}); const b = await tools.bash({command: 'sleep 0.2; echo waited-ok', background: true}); const w = await tools.bash({wait_pid: b.pid, timeout_ms: 5000}); text([bad.is_error, bad.output.includes('refused'), bad.output.includes('wait_pid'), w.output.includes('waited-ok'), w.exit_code].join('|'));"
+            let r = eval_js(h, code, 10000u32)?
+            assert r.contains("\"ok\":true")
+            assert r.contains("true|true|true|true|0")
+        }
     }
 }
