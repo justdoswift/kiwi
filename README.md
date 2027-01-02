@@ -29,10 +29,10 @@ on Linux), no external runtime, no Node/Bun.
 | `trace.blood` | JSONL tracer (`kiwi-<wall_ns>-<pid>-agent.jsonl`) and `summary.jsonl` |
 | `chat.blood` | `smoke_chat` / `simple_chat_body` helpers |
 | `vendor/quickjs/` | QuickJS source (C) |
-| `vendor/qjs_host.c` | C shim: runtime/context, memory+stack limits, timeout interrupt, `text()`, `store()`/`load()`, `tools` proxy to Blood, call timing, syntax errors with line/column/source line, conservative template-literal backtick repair |
+| `vendor/qjs_host.c` | C shim: runtime/context, memory+stack limits, timeout interrupt, `text()`, `store()`/`load()`, `tools` proxy to Blood, call timing, syntax errors with line/column/source line, conservative template-literal backtick and multiline string repair, non-empty diagnostics for empty exceptions/rejections |
 | `eval/harbor/kiwi_agent.py` | Harbor adapter to run kiwi inside FHT tasks |
 | `scripts/build-linux.sh` | builds `build/kiwi-linux-amd64` (Debian 12 + clang-16 + Blood 0.0.26 in docker) |
-| `*_tests.blood` | `blood test` suite (22 tests) |
+| `*_tests.blood` | `blood test` suite (149 tests) |
 
 ## Build and test
 
@@ -99,7 +99,7 @@ export KIWI_TIME_BUDGET_SEC=1200
 - `await tools.write({path, content})` — creates parent dirs if needed.
 - `await tools.edit({path, old, new})` or `{path, edits: [{old, new}, ...]}` — exact replacement, each `old` must match exactly once; failures include a similarity-based hint with candidate lines.
 - `await tools.search({pattern, path?, max_hits?, ignore_case?, glob?, files_only?})` — substring search across files (skips `.git`, `node_modules`, `target`, `build`, hidden files).
-- `await tools.checklist({todos: [{text, status}]})` — renders the task checklist.
+- `await tools.checklist({todos: [{text, status}]})` — renders the task checklist; every item needs a non-empty `text` and a `status` of `pending`/`in_progress`/`completed` (any invalid item rejects the whole call), and `todos: []` clears the list.
 - `await tools.web_fetch({url, max_chars?, find?})` — fetch one `http(s)` URL as clean Markdown via [blood-search](https://github.com/lkukec22/blood-search) (`blood-search fetch <url> --max-chars=N [--find=TERM]`, 45s timeout, default max 12000 chars). Install: download the release binary to `~/.local/bin/blood-search` and `chmod +x` (or point `KIWI_BLOOD_SEARCH` at it). Returns `{output, chars, url}`.
 - `await tools.ego_browser({script})` — run one [ego-browser](https://github.com/justdoswift/ego-browser) (ego lite) JavaScript round via `ego-browser nodejs -e <script>` (180s timeout); TaskSpace/Page API, not Playwright. Returns `{output, exit_code}`; the system prompt carries the API card. Requires `ego-browser` on PATH.
 - `await tools.mcp__cua_driver__<tool>({...})` — call one CUA Driver MCP tool through `cua-driver call <tool> <json>` (120s timeout) for macOS desktop computer use: `list_windows`, `get_window_state`, `click`, `type_text`, `press_key`, `hotkey`, `set_value`, `scroll`, `drag`, `run_steps`, plus any other tool from `cua-driver list-tools`. `get_window_state`/`get_desktop_state` write a screenshot to a deterministic path and the agent loop attaches it to the tool result as an `image_url` block (the result also carries `screenshot_path`). Requires `cua-driver` on PATH.
@@ -152,6 +152,6 @@ Responses: `{"type":"response","id":1,"ok":true,"result":...}`.
 
 Events during `session.send`: `turn.start`, `text.delta` (`text`), `content.end`, `tool.start`
 (`id`, `name`, `args`), `tool.end` (`ok`, `duration_ms`, `output`, `error`, `nested`), `turn.end`
-(`prompt_tokens`, `completion_tokens`), `error`, `run.end` (`turns`, `elapsed_ms`, token totals, `finished` — true only when the model gave a final answer with no tool call, so clients can close out the task checklist).
+(`prompt_tokens`, `completion_tokens`), `error`, `run.end` (`depth`, `turns`, `elapsed_ms`, token totals, `finished` — true when the model gave a final answer with no tool call and `finish_reason` is `stop`; false on errors, aborts, max-turns exits and truncated answers. Subagent runs (`depth` > 0) report their own `finished`, so clients should require `depth` == 0, e.g. to close out the task checklist).
 The process announces itself with `{"type":"ready"}`. Requests are handled one at a time.
 

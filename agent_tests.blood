@@ -352,7 +352,7 @@ test "run.end finished flag is false when max turns is hit" {
     }
 }
 
-test "run.end finished flag is false for http errors, truncated answers and subagent depth" {
+test "run.end finished flag is false for http errors and truncated answers; subagent depth reports its own finish" {
     provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
         let t = std.test.TempDir.with_prefix("kiwi")?
         defer std.test.TempDir.close_quiet(move t)
