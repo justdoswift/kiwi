@@ -97,11 +97,11 @@ pub fn eval_js(h: QjsHandle, code: str, timeout_ms: u32) -> str needs { Qjs } fa
 }
 
 pub fn version_text() -> str {
-    "kiwi 0.0.29"
+    "kiwi 0.0.30"
 }
 
 pub fn help_text() -> str {
-    let s = "kiwi 0.0.29 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
+    let s = "kiwi 0.0.30 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
     std.text.push(mut s, "Usage:\n")
     std.text.push(mut s, "  kiwi agent [--session <id>] [--resume <id>] [--max-turns N] <prompt> [max_turns]\n")
     std.text.push(mut s, "  kiwi chat <prompt>\n")

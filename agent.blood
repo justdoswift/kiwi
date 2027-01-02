@@ -643,7 +643,7 @@ pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth
 
 /// Runs up to 3 subagent tasks concurrently as child kiwi processes (each with its own
 /// QJS runtime and role prompt/thinking/read-only via KIWI_AGENT_ROLE).
-pub fn run_parallel_subagents(cfg: LlmConfig, tasks: Vec<SubTask>, budget_sec: u64, t0_ns: u64) -> str needs { std.sys.Process, std.sys.Fs, Qjs } {
+pub fn run_parallel_subagents(cfg: LlmConfig, tasks: Vec<SubTask>, budget_sec: u64, t0_ns: u64, call_id: str, on_event: |str, str| -> bool) -> str needs { std.sys.Process, std.sys.Fs, Qjs } {
     if tasks.len() == 0u64 { return "{\"ok\":false,\"error\":\"subagent: tasks is empty\"}" }
     if tasks.len() > 3u64 { return "{\"ok\":false,\"error\":\"subagent: at most 3 parallel tasks are allowed\"}" }
     let i = 0u64
@@ -685,6 +685,7 @@ pub fn run_parallel_subagents(cfg: LlmConfig, tasks: Vec<SubTask>, budget_sec: u
             .None => { role_name = "subagent" }
         }
         let model: view str = if t.model.len() > 0u64 { t.model } else { cfg_model }
+        let _ = on_event("subagent.start", "\"id\":${json_escape("${call_id}-${std.text.show(j)}")},\"agent\":${json_escape(role_name.clone())},\"prompt\":${json_escape(clip_middle(t.prompt.clone(), 200u64))}")
         let assign = "KIWI_BASE_URL=${sh_quote(cfg.base_url)} KIWI_API_KEY=${sh_quote(cfg.api_key)} KIWI_MODEL=${sh_quote(model)} KIWI_MAX_TOKENS=${std.text.show(cfg.max_tokens)} KIWI_AGENT_ROLE=${sh_quote(role_name.clone())} KIWI_TIME_BUDGET_SEC=${std.text.show(remaining_s)}"
         let assign2 = if role_think.len() > 0u64 { "${assign} KIWI_REASONING_EFFORT=${sh_quote(role_think.clone())}" } else { assign.clone() }
         std.text.push(mut script, "(${assign2} ${sh_quote(bin)} agent \"$(cat ${sh_quote(pf.clone())})\" ${std.text.show(t.max_turns)} > ${sh_quote(of.clone())} 2> ${sh_quote(ef.clone())}; echo $? > ${sh_quote(rf.clone())}) &\n")
@@ -721,6 +722,7 @@ pub fn run_parallel_subagents(cfg: LlmConfig, tasks: Vec<SubTask>, budget_sec: u
         }
         if k > 0u64 { std.text.push(mut results, ",") }
         let oks = if ok { "true" } else { "false" }
+        let _ = on_event("subagent.end", "\"id\":${json_escape("${call_id}-${std.text.show(k)}")},\"ok\":${oks},\"duration_ms\":${std.text.show(par_ms)}")
         std.text.push(mut results, "{\"agent\":${json_escape(rn.clone())},\"ok\":${oks},\"exit_code\":${std.text.show(rc)},\"output\":${json_escape(clip_middle(shown.clone(), 40000u64))}}")
         k += 1u64
     }
@@ -1107,7 +1109,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                 let tasks = parse_subagent_tasks(tc.arguments.clone())
                 if tasks.len() > 0u64 {
                     let t_sub = std.perf.now_ns()
-                    let par_out = run_parallel_subagents(cfg, tasks, budget_sec, t0_ns)
+                    let par_out = run_parallel_subagents(cfg, tasks, budget_sec, t0_ns, tc.id.clone(), on_event)
                     let sub_ms = (std.perf.now_ns() - t_sub) / 1000000u64
                     trace_emit(mut tr, "subagent_end", "\"turn\":${std.text.show(turn)},\"parallel\":true,\"duration_ms\":${std.text.show(sub_ms)},\"chars\":${std.text.show(par_out.len())}")
                     par_out
@@ -1126,12 +1128,16 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                         "{\"ok\":false,\"error\":\"subagent: unknown agent role ${sagent} (use quick, worker, reviewer or oracle)\"}"
                     } else {
                         trace_emit(mut tr, "subagent_start", "\"turn\":${std.text.show(turn)},\"agent\":${json_escape(role_name.clone())},\"prompt\":${json_escape(clip_middle(sprompt.clone(), 2000u64))}")
+                        let sub_label = if role_name.len() > 0u64 { role_name.clone() } else { "subagent" }
+                        let _ = on_event("subagent.start", "\"id\":${esc_id},\"agent\":${json_escape(sub_label.clone())},\"prompt\":${json_escape(clip_middle(sprompt.clone(), 200u64))}")
                         let t_sub = std.perf.now_ns()
                         let child_model = if smodel.len() > 0u64 { smodel.clone() } else { cfg.model.clone() }
                         let sub_cfg = LlmConfig { base_url: cfg.base_url.clone(), api_key: cfg.api_key.clone(), model: child_model, max_tokens: cfg.max_tokens, reasoning_effort: role_think.clone(), role: role_name.clone() }
                         let sub_out = run_agent_ex_sink(sub_cfg, sprompt.clone(), smax, depth + 1u64, "", on_event, event_fd)?
                         let sub_ms = (std.perf.now_ns() - t_sub) / 1000000u64
                         trace_emit(mut tr, "subagent_end", "\"turn\":${std.text.show(turn)},\"duration_ms\":${std.text.show(sub_ms)},\"chars\":${std.text.show(sub_out.len())}")
+                        let sub_ok = !sub_out.starts_with("error: ")
+                        let _ = on_event("subagent.end", "\"id\":${esc_id},\"ok\":${if sub_ok { "true" } else { "false" }},\"duration_ms\":${std.text.show(sub_ms)}")
                         if sub_out.starts_with("error: ") {
                             "{\"ok\":false,\"error\":${json_escape(clip_middle(sub_out.clone(), 2000u64))},\"agent\":${json_escape(role_name.clone())},\"subagent_ms\":${std.text.show(sub_ms)}}"
                         } else {
