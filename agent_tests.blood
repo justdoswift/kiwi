@@ -84,6 +84,31 @@ test "agent loop returns final content and traces request timing" {
 }
 
 
+test "user prompt is on disk before the first reply arrives" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        let spath = "${dir}/s-persist.jsonl"
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
+            std.sys.Env.TestControl.set("KIWI_RETRY_BASE_MS", "0")
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                // The turn never completes (all attempts 5xx): the old code
+                // saved the prompt only after a finished turn, so nothing was
+                // on disk. It must be persisted before the request is made.
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 500u16, "{\"error\":\"boom\"}")
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                let out = run_agent_ex(cfg, "remember my words", 3u64, 0u64, spath.clone())?
+                assert out.starts_with("error: HTTP 500")
+            }
+        }
+        let saved = std.sys.Fs.read_text(spath.clone())?
+        assert saved.contains("\"role\":\"user\"")
+        assert saved.contains("remember my words")
+    }
+}
+
 test "agent retries 5xx responses then reports an error" {
     provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
         let t = std.test.TempDir.with_prefix("kiwi")?
@@ -104,5 +129,41 @@ test "agent retries 5xx responses then reports an error" {
         assert text.contains("http 500")
         let summary = std.sys.Fs.read_text("${dir}/summary.jsonl")?
         assert summary.contains("HTTP 500")
+    }
+}
+
+
+test "nested tool calls are reported live to the trace and the event stream" {
+    provide { std.sys.Host, Qjs, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.with_prefix("kiwi")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_LOG_DIR", dir.clone())
+            provide { http.Client.Stub(http.ClientStubConfig.empty()), LlmPumpLive } {
+                let body1 = ""
+                std.text.push(mut body1, agent_sse_line(r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":null,"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"codemode","arguments":"{\"code\":\"const r = await tools.bash({command: \\\"echo hi\\\"}); text(r.output.trim())\"}"}}]}}]}"#))
+                std.text.push(mut body1, agent_sse_line(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#))
+                std.text.push(mut body1, "data: [DONE]\n\n")
+                http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, body1)
+                let cfg = LlmConfig { base_url: "http://stub/v1", api_key: "k", model: "m" }
+                // The bridge writes client events straight to this fd (serve passes 1).
+                let evpath = "${dir}/nested_events.txt"
+                let efd = std.sys.Fs.open(evpath.clone(), std.sys.OpenHow.ReadWriteCreateTrunc)?
+                defer std.sys.Fs.close_quiet(move efd)
+                let rawnum = std.os.Fd.borrow(efd).raw_fd()
+                let out = run_agent_ex_sink(cfg, "say hi", 1u64, 0u64, "", |kind: str, data: str| -> bool { true }, rawnum)?
+                assert out == ""
+                let ev = std.sys.Fs.read_text(evpath.clone())?
+                assert ev.contains("\"type\":\"tool.nested.start\"")
+                assert ev.contains("\"type\":\"tool.nested.end\"")
+                assert ev.contains("\"tool\":\"bash\"")
+            }
+        }
+        let text = agent_find_trace(dir.clone())?
+        assert text.contains("\"type\":\"nested_tool_start\"")
+        assert text.contains("\"type\":\"nested_tool_end\"")
+        assert text.contains("\"tool\":\"bash\"")
+        assert text.contains("\"ms\":")
     }
 }

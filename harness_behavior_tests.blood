@@ -501,3 +501,19 @@ test "hb C10 prompt guidance enforces batching, background and wait_pid" {
     let j = codemode_tool_json()
     assert j.contains("wait_pid?")
 }
+
+test "hb C11 bash output over 600 bytes with multibyte text keeps eval output valid" {
+    provide { std.sys.Host, Qjs } {
+        let t = std.test.TempDir.with_prefix("kiwi-hb")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = std.test.TempDir.path(t)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KIWI_OUTPUT_DIR", dir.clone())
+            let h = Qjs.qjs_new(16u64 * 1024u64 * 1024u64, 1024u64 * 1024u64) ?? return
+            defer Qjs.qjs_free(h)
+            let code = "const r = await tools.bash({command:\"printf '发布后台任务像待办一样展示%.0s' {1..40}\"}); text(r.output.length > 600 ? 'ok' : 'short');"
+            let r = hb_eval(h, code)?
+            assert r.contains("ok")
+        }
+    }
+}

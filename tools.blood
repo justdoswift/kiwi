@@ -124,6 +124,16 @@ priv fn is_network_command(command: str) -> bool {
     c.contains("curl ") || c.contains("wget ") || c.contains("git clone") || c.contains("git fetch") || c.contains("git pull") || c.contains("git push") || c.contains("npm install") || c.contains("npm i ") || c.contains("pip install") || c.contains("pip3 install") || c.contains("go install") || c.contains("go get") || c.contains("apt-get install") || c.contains("brew install") || c.contains("uv pip install") || c.contains("bun install") || c.contains("pnpm install")
 }
 
+/// True for commands that would kill the app hosting this session (Candy) or
+/// its kiwi process. Running that inside the agent loop kills the parent app
+/// and this process mid-reply, so the reply is cut off and the window flashes.
+priv fn kills_host_app(command: str) -> bool {
+    let c = command.clone()
+    let names_host = c.contains("Candy.app") || c.contains("dev.candy.app") || c.contains("/Resources/bin/kiwi")
+    if !names_host { return false }
+    c.contains("pkill") || c.contains("killall") || c.contains("kill -") || c.contains("kill $(") || c.contains("xargs kill")
+}
+
 pub fn tool_bash(args: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let timeout_arg = arg_u64(args, "timeout_ms") ?? 0u64
     if timeout_arg == 0u64 {
@@ -134,6 +144,9 @@ pub fn tool_bash(args: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.
     if wait_pid > 0u64 { return tool_bash_wait(wait_pid, timeout_arg) }
     let command = arg_str(args, "command") ?? ""
     if command.len() == 0u64 { return err_json("bash: missing command") }
+    if kills_host_app(command.clone()) {
+        return err_json("bash: refused — this command kills the app hosting this session (Candy) or its kiwi process, which cuts this reply off mid-turn and makes the window flash away. Install the new build without killing it and ask the user to quit and reopen Candy, or use a detached helper that waits until this turn ends.")
+    }
     let background = arg_bool(args, "background") ?? false
     if background {
         let dir = output_dir()

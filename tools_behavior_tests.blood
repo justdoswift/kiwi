@@ -168,3 +168,12 @@ test "bash output over limit truncates with full output path" {
         }
     }
 }
+
+test "bash refuses to kill the app hosting the session" {
+    provide { std.sys.Host } {
+        let r = tool_dispatch("bash", r#"{"command":"pkill -TERM -f '/Applications/Candy.app/Contents/MacOS/Candy' || true"}"#)
+        assert r.contains("refused")
+        let ok = tool_dispatch("bash", r#"{"command":"echo still-fine"}"#)
+        assert ok.contains("still-fine")
+    }
+}

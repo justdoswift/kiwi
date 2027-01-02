@@ -428,7 +428,7 @@ fn handle_request(line: str) -> str needs { http.Client, Qjs, std.sys.Stdio, std
         let out = try { run_agent_ex_sink_att(cfg, prompt_img, "", max_turns, 0u64, path.clone(), |kind: str, data: str| -> bool { serve_emit(kind, data); true }, { =>
             let _ = serve_poll_steer(mut steers, steer_cfg.clone())
             if steers.len() > 0u64 { steers.remove(0u64) ?? "" } else { "" }
-        })? } catch { _ => "error: agent failed" }
+        }, 1)? } catch { _ => "error: agent failed" }
         return "{\"type\":\"response\",\"id\":${idt},\"ok\":true,\"result\":{\"session\":${json_escape(sid.clone())},\"text\":${json_escape(out.clone())}}}"
     }
     "{\"type\":\"response\",\"id\":${idt},\"ok\":false,\"error\":\"unknown method\"}"

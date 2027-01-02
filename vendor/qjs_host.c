@@ -143,6 +143,14 @@ typedef struct {
     size_t call_cap;
     char *res;
     size_t res_len;
+    // Progress sink: nested tools.* calls are reported in real time to the run's
+    // trace file and (in serve mode) to the client event stream on event_fd.
+    char *trace_path;
+    uint64_t trace_t0_ms;
+    int64_t sink_c0_ms;
+    uint64_t trace_seq;
+    int event_fd;
+    uint64_t depth;
 } QjsHost;
 
 static int64_t now_ms(void) {
@@ -201,7 +209,15 @@ static void calls_push(QjsHost *h, const char *name, const char *args, int64_t m
     // Keep a short snippet of the tool result so the harness can report
     // structured details (e.g. background job pid/state) to the client.
     size_t sn = (out && out_n < 600) ? out_n : (out ? 600 : 0);
-    while (sn > 0 && ((unsigned char)out[sn - 1] & 0xC0) == 0x80) sn--;
+    // Cut on a UTF-8 character boundary: drop continuation bytes and the
+    // leading byte of a character that would be left incomplete, otherwise
+    // the snippet is invalid UTF-8 and the whole eval output fails to decode.
+    while (sn > 0) {
+        unsigned char c = (unsigned char)out[sn - 1];
+        if ((c & 0xC0) == 0x80) { sn--; continue; }
+        if (c >= 0xC0) sn--;
+        break;
+    }
     c->out = (char *)malloc(sn + 1);
     if (c->out) { memcpy(c->out, out ? out : "", sn); c->out[sn] = 0; } else { c->out = strdup(""); }
     c->ms = ms; c->ok = ok; c->out_len = out_len;
@@ -212,6 +228,8 @@ static int64_t now_ns(void) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
+
+static void bridge_emit(QjsHost *h, int is_end, const char *tool, const char *args, int64_t ms, int ok, int out_len);
 
 static JSValue js_call_tool(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     QjsHost *h = (QjsHost *)JS_GetContextOpaque(ctx);
@@ -224,6 +242,7 @@ static JSValue js_call_tool(JSContext *ctx, JSValueConst this_val, int argc, JSV
     char *buf = h->call_buf;
     if (!buf) { JS_FreeCString(ctx, name); JS_FreeCString(ctx, args); return JS_ThrowOutOfMemory(ctx); }
     int64_t t0 = now_ns();
+    bridge_emit(h, 0, name, args, 0, 1, 0);
     int32_t n = blood_tool_call(name, strlen(name), args, strlen(args), buf, h->call_cap);
     int64_t ms = (now_ns() - t0) / 1000000LL;
     // Time spent waiting on a tool does not count against the JS execution budget:
@@ -231,6 +250,7 @@ static JSValue js_call_tool(JSContext *ctx, JSValueConst this_val, int argc, JSV
     if (h->deadline_ms > 0) h->deadline_ms += ms;
     int ok = 1;
     if (n >= 0 && strstr(buf, "\"is_error\":true") != NULL) ok = 0;
+    bridge_emit(h, 1, name, args, ms, ok, n >= 0 ? (int)n : 0);
     calls_push(h, name, args, ms, ok, n >= 0 ? (size_t)n : 0, buf, n >= 0 ? (size_t)n : 0);
     JS_FreeCString(ctx, name);
     JS_FreeCString(ctx, args);
@@ -242,6 +262,7 @@ static JSValue js_call_tool(JSContext *ctx, JSValueConst this_val, int argc, JSV
 QjsHost *qjs_new(uint64_t mem_bytes, uint64_t stack_bytes) {
     QjsHost *h = (QjsHost *)calloc(1, sizeof(QjsHost));
     if (!h) return NULL;
+    h->event_fd = -1;
     h->rt = JS_NewRuntime();
     if (!h->rt) { free(h); return NULL; }
     if (mem_bytes) JS_SetMemoryLimit(h->rt, (size_t)mem_bytes);
@@ -296,6 +317,7 @@ void qjs_free(QjsHost *h) {
     free(h->out);
     free(h->call_buf);
     free(h->res);
+    free(h->trace_path);
     free(h);
 }
 
@@ -316,6 +338,105 @@ static void json_escape(QjsHost *dst, const char *s, size_t n) {
     }
     out_append(dst, "\"", 1);
 }
+
+// ---- progress sink ----
+
+static uint64_t sink_wall_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+// Length of s after clipping to at most cap bytes on a UTF-8 boundary.
+static size_t utf8_clip(const char *s, size_t n, size_t cap) {
+    if (n <= cap) return n;
+    size_t k = cap;
+    while (k > 0 && ((unsigned char)s[k] & 0xC0) == 0x80) k--;
+    return k;
+}
+
+static void sink_trace_append(const char *path, const char *line, size_t n) {
+    FILE *f = fopen(path, "ab");
+    if (!f) return;
+    fwrite(line, 1, n, f);
+    fclose(f);
+}
+
+// Emits one nested-tool event: a trace line (nested_tool_start/end, same shape
+// as Blood's trace_emit) and, in serve mode, a client event on event_fd.
+static void bridge_emit(QjsHost *h, int is_end, const char *tool, const char *args, int64_t ms, int ok, int out_len) {
+    if (!h) return;
+    int want_trace = h->trace_path && h->trace_path[0];
+    if (!want_trace && h->event_fd < 0) return;
+    const char *nm = tool ? tool : "";
+    const char *ar = args ? args : "";
+    size_t nm_n = strlen(nm), ar_n = strlen(ar);
+    uint64_t t_ms = h->trace_t0_ms + (uint64_t)(now_ms() - h->sink_c0_ms);
+    QjsHost tmp;
+    memset(&tmp, 0, sizeof tmp);
+    if (want_trace) {
+        char head[256];
+        int n = snprintf(head, sizeof head, "{\"type\":\"%s\",\"seq\":%llu,\"t_ms\":%llu,\"wall_ns\":%llu,\"depth\":%llu,\"tool\":",
+            is_end ? "nested_tool_end" : "nested_tool_start",
+            (unsigned long long)++h->trace_seq, (unsigned long long)t_ms,
+            (unsigned long long)sink_wall_ns(), (unsigned long long)h->depth);
+        out_append(&tmp, head, (size_t)n);
+        json_escape(&tmp, nm, nm_n);
+        out_append(&tmp, ",\"args\":", 8);
+        json_escape(&tmp, ar, utf8_clip(ar, ar_n, 1000));
+        if (is_end) {
+            char tail[160];
+            int m = snprintf(tail, sizeof tail, ",\"ms\":%lld,\"ok\":%s,\"out_len\":%d",
+                (long long)ms, ok ? "true" : "false", out_len);
+            out_append(&tmp, tail, (size_t)m);
+        }
+        out_append(&tmp, "}\n", 2);
+        sink_trace_append(h->trace_path, tmp.out, tmp.out_len);
+        tmp.out_len = 0;
+        if (tmp.out) tmp.out[0] = 0;
+    }
+    if (h->event_fd >= 0) {
+        char head[160];
+        int n = snprintf(head, sizeof head, "{\"type\":\"%s\",\"depth\":%llu,\"tool\":",
+            is_end ? "tool.nested.end" : "tool.nested.start", (unsigned long long)h->depth);
+        out_append(&tmp, head, (size_t)n);
+        json_escape(&tmp, nm, nm_n);
+        out_append(&tmp, ",\"args\":", 8);
+        json_escape(&tmp, ar, utf8_clip(ar, ar_n, 300));
+        if (is_end) {
+            char tail[128];
+            int m = snprintf(tail, sizeof tail, ",\"ms\":%lld,\"ok\":%s", (long long)ms, ok ? "true" : "false");
+            out_append(&tmp, tail, (size_t)m);
+        }
+        out_append(&tmp, "}\n", 2);
+        size_t off = 0;
+        while (off < tmp.out_len) {
+            ssize_t w = write(h->event_fd, tmp.out + off, tmp.out_len - off);
+            if (w <= 0) break;
+            off += (size_t)w;
+        }
+    }
+    free(tmp.out);
+}
+
+// Configures where the bridge reports nested tool progress. path "" disables
+// trace output; event_fd < 0 disables client events (non-serve modes).
+void qjs_set_sink(QjsHost *h, const char *path, size_t path_len, uint64_t elapsed_ms, uint64_t seq, int32_t event_fd, uint64_t depth) {
+    if (!h) return;
+    free(h->trace_path);
+    h->trace_path = NULL;
+    if (path && path_len > 0) {
+        char *p = (char *)malloc(path_len + 1);
+        if (p) { memcpy(p, path, path_len); p[path_len] = 0; h->trace_path = p; }
+    }
+    h->trace_t0_ms = elapsed_ms;
+    h->sink_c0_ms = now_ms();
+    h->trace_seq = seq;
+    h->event_fd = event_fd;
+    h->depth = depth;
+}
+
+uint64_t qjs_get_seq(QjsHost *h) { return h ? h->trace_seq : 0; }
 
 // Appends ,"calls":[{"name":..,"ms":..,"ok":..,"args":..,"out_len":..}] to a JSON builder.
 static void append_calls(QjsHost *dst, QjsHost *h) {

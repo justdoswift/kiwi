@@ -15,6 +15,8 @@ extern service Qjs {
     fn blood_exe_path(mut out: [u8]) -> i32 = "blood_exe_path"
     fn blood_stdin_readline(timeout_ms: i32, mut out: [u8]) -> i32 = "blood_stdin_readline"
     fn blood_release_memory() = "blood_release_memory"
+    fn qjs_set_sink(h: QjsHandle, path: [u8], elapsed_ms: u64, seq: u64, event_fd: i32, depth: u64) = "qjs_set_sink"
+    fn qjs_get_seq(h: QjsHandle) -> u64 = "qjs_get_seq"
 }
 
 /// Absolute path of the running kiwi binary ("" when unavailable).
@@ -95,11 +97,11 @@ pub fn eval_js(h: QjsHandle, code: str, timeout_ms: u32) -> str needs { Qjs } fa
 }
 
 pub fn version_text() -> str {
-    "kiwi 0.0.28"
+    "kiwi 0.0.29"
 }
 
 pub fn help_text() -> str {
-    let s = "kiwi 0.0.28 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
+    let s = "kiwi 0.0.29 - minimal coding agent in Blood with embedded QuickJS codemode\n\n"
     std.text.push(mut s, "Usage:\n")
     std.text.push(mut s, "  kiwi agent [--session <id>] [--resume <id>] [--max-turns N] <prompt> [max_turns]\n")
     std.text.push(mut s, "  kiwi chat <prompt>\n")

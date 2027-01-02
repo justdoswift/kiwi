@@ -41,7 +41,7 @@ pub fn repl_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 nee
                 let _ = std.sys.Stdio.write_out("\n") ?? ()
             }
             true
-        })?
+        }, -1)?
         if out.len() > 0u64 {
             let _ = std.sys.Stdio.write_out("\n") ?? ()
         }

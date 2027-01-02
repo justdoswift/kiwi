@@ -632,13 +632,13 @@ pub fn run_agent_ex(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64
             }
         }
         true
-    })?
+    }, -1)?
 }
 
 /// Runs the agent and reports structured events to on_event(kind, data).
 /// For kind "text.delta" data is the raw content delta; otherwise data is a JSON object body (no braces).
-pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64, session_path: str, on_event: |str, str| -> bool) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
-    run_agent_ex_sink_att(cfg, user_prompt, "", max_turns, depth, session_path, on_event, { => "" })?
+pub fn run_agent_ex_sink(cfg: LlmConfig, user_prompt: str, max_turns: u64, depth: u64, session_path: str, on_event: |str, str| -> bool, event_fd: i32) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
+    run_agent_ex_sink_att(cfg, user_prompt, "", max_turns, depth, session_path, on_event, { => "" }, event_fd)?
 }
 
 /// Runs up to 3 subagent tasks concurrently as child kiwi processes (each with its own
@@ -730,9 +730,40 @@ pub fn run_parallel_subagents(cfg: LlmConfig, tasks: Vec<SubTask>, budget_sec: u
     "{\"ok\":${okstr},\"output\":${json_escape(results_json)},\"parallel\":true,\"subagent_ms\":${std.text.show(par_ms)}${errpart}}"
 }
 
+/// A background bash job started by the agent this run; used to emit a
+/// completion event once its status file appears, even when the model never
+/// calls tools.bash({wait_pid}) for it.
+priv struct BgJob {
+    pid: u64 = 0u64
+    status_path: str = ""
+    command: str = ""
+    reported: bool = false
+}
+
+/// Emits background.update for tracked jobs whose status file has appeared.
+priv fn poll_bg_jobs(mut jobs: Vec<BgJob>, on_event: |str, str| -> bool) needs { std.sys.Fs } {
+    let i = 0u64
+    while i < jobs.len() {
+        if !jobs[i].reported && jobs[i].pid > 0u64 && jobs[i].status_path.len() > 0u64 {
+            let exists = try { std.sys.Fs.exists(jobs[i].status_path.clone())? } catch { _ => false }
+            if exists {
+                let raw = std.sys.Fs.read_text(jobs[i].status_path.clone()) ?? ""
+                let trimmed = std.text.trim(raw.clone())
+                if trimmed.len() > 0u64 {
+                    let code = std.num.parse_u64(trimmed) ?? 1u64
+                    let state = if code == 0u64 { "done" } else { "failed" }
+                    let _ = on_event("background.update", "\"pid\":\"${std.text.show(jobs[i].pid)}\",\"state\":\"${state}\",\"exit_code\":${std.text.show(code)},\"timed_out\":false")
+                    jobs[i].reported = true
+                }
+            }
+        }
+        i += 1u64
+    }
+}
+
 /// Like [[run_agent_ex_sink]] but appends pre-built OpenAI content blocks (comma-separated JSON, e.g.
 /// image_url entries) after the text part of the user message.
-pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str, max_turns: u64, depth: u64, session_path: str, on_event: |str, str| -> bool, poll_steer: || -> str) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
+pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str, max_turns: u64, depth: u64, session_path: str, on_event: |str, str| -> bool, poll_steer: || -> str, event_fd: i32) -> str needs { http.Client, Qjs, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, LlmPump } fails { http.ClientError, http.InvalidHeader, http.BadReply, std.Malformed } {
     let is_sub = depth > 0u64 || cfg.role.len() > 0u64
     let log_dir = trace_dir()
     let mode = if is_sub { "subagent" } else { "agent" }
@@ -759,7 +790,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     }
     let tools_json = if is_sub { "[${codemode_tool_json()}]" } else { tools_json_for(depth) }
     let argv = std.text.join(std.os.args(), " ")
-    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.28\",\"model\":${json_escape(cfg.model)},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
+    trace_emit(mut tr, "trace_start", "\"mode\":\"${mode}\",\"version\":\"0.0.29\",\"model\":${json_escape(cfg.model)},\"base_url\":${json_escape(cfg.base_url.clone())},\"max_turns\":${std.text.show(max_turns)},\"max_tokens\":${std.text.show(cfg.max_tokens)},\"cwd\":${json_escape(cwd)},\"argv\":${json_escape(argv)},\"pid\":${std.text.show(std.sys.Process.pid())},\"system_prompt\":${json_escape(sys_text.clone())},\"tools\":${json_escape(tools_json.clone())}")
     // History stays on disk: only messages created in this run live in
     // `tail`, and the request body streams the session file directly.
     let resumed_n = if session_path.len() > 0u64 { session_count(session_path.clone()) } else { 0u64 }
@@ -767,7 +798,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
         trace_emit(mut tr, "session_resumed", "\"path\":${json_escape(session_path.clone())},\"messages\":${std.text.show(resumed_n)}")
     }
     let tail: Vec<str> = []
-    let saved_tail = 0u64
+    let saved_tail0 = 0u64
     if resumed_n == 0u64 {
         let sys = json_escape(sys_text.clone())
         tail.push("{\"role\":\"system\",\"content\":${sys}}")
@@ -808,6 +839,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     let compact_tool_chars = std.num.parse_u64(env_or("KIWI_COMPACT_TOOL_CHARS", "4000")) ?? 4000u64
     let last_prompt_tokens = 0u64
     let silent_turns = 0u64
+    let bg_jobs: Vec<BgJob> = []
     let reminder_on = env_or("KIWI_PROGRESS_REMINDER", "1") != "0"
     let pending_steer: Vec<str> = []
     let first_seen: Vec<str> = []
@@ -818,6 +850,28 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
     let img_keep0 = env_image_keep()
     let frozen_plan = if session_path.len() > 0u64 { plan_history(session_path.clone(), hist_budget, hist_enforce) } else { HistoryPlan {} }
     let frozen_replace_before = if frozen_plan.img_total > img_keep0 { frozen_plan.img_total - img_keep0 } else { 0u64 }
+    // Persist the opening system/user messages before the first request: if
+    // the client or the process dies while the model is still thinking, the
+    // user's prompt must already be on disk (previously it lived only in
+    // `tail` until the turn completed, so a close mid-run lost it).
+    // Advancing saved_tail keeps the request body byte-identical: the lines
+    // move from the unsaved tail into the file, in the same order.
+    let saved_tail = saved_tail0
+    if session_path.len() > 0u64 && saved_tail0 < tail.len() {
+        let opening: [str] = tail[saved_tail0..tail.len()]
+        if session_append(session_path, opening) {
+            // Images in the persisted tail now count toward the file's image
+            // budget, so the cut point stays where it was before the move.
+            let moved_imgs = 0u64
+            for m in opening { moved_imgs += count_image_blocks(m) }
+            if moved_imgs > 0u64 && frozen_replace_before > 0u64 {
+                frozen_replace_before += moved_imgs
+            } else if moved_imgs > 0u64 && frozen_plan.img_total + moved_imgs > img_keep0 {
+                frozen_replace_before = frozen_plan.img_total + moved_imgs - img_keep0
+            }
+            saved_tail = tail.len()
+        }
+    }
     // max_turns == 0 means no turn limit (time budget is the guard, as in Sweet).
     while max_turns == 0u64 || turn < max_turns {
         turn += 1u64
@@ -979,6 +1033,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
         if r.tool_calls.len() == 0u64 {
             let acf = json_escape(r.content.clone())
             tail.push("{\"role\":\"assistant\",\"content\":${acf}}")
+            poll_bg_jobs(mut bg_jobs, on_event)
             let _ = on_event("turn.end", "\"turn\":${std.text.show(turn)},\"depth\":${std.text.show(depth)},\"prompt_tokens\":${std.text.show(r.prompt_tokens)},\"completion_tokens\":${std.text.show(r.completion_tokens)},\"total_tokens\":${std.text.show(r.total_tokens)},\"reasoning_tokens\":${std.text.show(r.reasoning_tokens)},\"duration_ms\":${std.text.show(r.duration_ms)},\"ttft_ms\":${std.text.show(r.ttft_ms)},\"first_output_ms\":${std.text.show(r.first_output_ms)},\"first_reason_ms\":${std.text.show(r.first_reason_ms)},\"first_text_ms\":${std.text.show(r.first_text_ms)},\"flow_ms\":${std.text.show(r.flow_ms)}")
             // A steered message may have arrived during streaming: continue the run.
             // Leave it in pending_steer so the next turn appends it after any
@@ -1036,7 +1091,12 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                     qjs = Option.Some(nh)
                 }
                 match qjs {
-                    .Some(v) => eval_js(v, code, 30000u32)?,
+                    .Some(v) => {
+                        Qjs.qjs_set_sink(v, tr.path.clone(), trace_now_ms(tr), tr.seq, event_fd, depth)
+                        let js_out = eval_js(v, code, 30000u32)?
+                        tr.seq = Qjs.qjs_get_seq(v)
+                        js_out
+                    }
                     .None => "error: qjs_new failed",
                 }
             } else if tc.name == "subagent" {
@@ -1069,7 +1129,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                         let t_sub = std.perf.now_ns()
                         let child_model = if smodel.len() > 0u64 { smodel.clone() } else { cfg.model.clone() }
                         let sub_cfg = LlmConfig { base_url: cfg.base_url.clone(), api_key: cfg.api_key.clone(), model: child_model, max_tokens: cfg.max_tokens, reasoning_effort: role_think.clone(), role: role_name.clone() }
-                        let sub_out = run_agent_ex_sink(sub_cfg, sprompt.clone(), smax, depth + 1u64, "", on_event)?
+                        let sub_out = run_agent_ex_sink(sub_cfg, sprompt.clone(), smax, depth + 1u64, "", on_event, event_fd)?
                         let sub_ms = (std.perf.now_ns() - t_sub) / 1000000u64
                         trace_emit(mut tr, "subagent_end", "\"turn\":${std.text.show(turn)},\"duration_ms\":${std.text.show(sub_ms)},\"chars\":${std.text.show(sub_out.len())}")
                         if sub_out.starts_with("error: ") {
@@ -1110,14 +1170,17 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                     if bg {
                         let bpid = 0u64
                         let blog = ""
+                        let bstatus = ""
                         let _oc = try {
                             let oc = std.json.Cursor.new(std.bytes.of_str(ci.out.clone()))
                             if oc.opt_u64("pid")? is .Some(v) { bpid = v }
                             if oc.opt_str("log_path")? is .Some(v) { blog = v }
+                            if oc.opt_str("status_path")? is .Some(v) { bstatus = v }
                             true
                         } catch { std.json.Bad { .. } => false }
                         if bpid > 0u64 {
-                            let _ = on_event("background.start", "\"pid\":\"${std.text.show(bpid)}\",\"command\":${json_escape(clip_middle(bg_cmd.clone(), 300u64))},\"log_path\":${json_escape(blog.clone())}")
+                            let _ = on_event("background.start", "\"pid\":\"${std.text.show(bpid)}\",\"command\":${json_escape(clip_middle(bg_cmd.clone(), 300u64))},\"log_path\":${json_escape(blog.clone())},\"status_path\":${json_escape(bstatus.clone())}")
+                            bg_jobs.push(BgJob { pid: bpid, status_path: bstatus.clone(), command: clip_middle(bg_cmd.clone(), 300u64), reported: false })
                         }
                     } else if wp > 0u64 {
                         let wcode = 0u64
@@ -1130,9 +1193,17 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
                         } catch { std.json.Bad { .. } => false }
                         let wstate = if wto { "running" } else if wcode == 0u64 { "done" } else { "failed" }
                         let _ = on_event("background.update", "\"pid\":\"${std.text.show(wp)}\",\"state\":\"${wstate}\",\"exit_code\":${std.text.show(wcode)},\"timed_out\":${if wto { "true" } else { "false" }}")
+                        if !wto {
+                            let wi = 0u64
+                            while wi < bg_jobs.len() {
+                                if bg_jobs[wi].pid == wp { bg_jobs[wi].reported = true }
+                                wi += 1u64
+                            }
+                        }
                     }
                 }
             }
+            poll_bg_jobs(mut bg_jobs, on_event)
             let oks = if ei.ok { "true" } else { "false" }
             let esc_err = json_escape(clip_middle(ei.error.clone(), 2000u64))
             let content = if ei.ok || ei.output.len() > 0u64 { ei.output.clone() } else { "{\"ok\":false,\"error\":${esc_err}}" }
@@ -1184,6 +1255,7 @@ pub fn run_agent_ex_sink_att(cfg: LlmConfig, user_prompt: str, image_blocks: str
         // Give the per-request body buffers back between turns of a long run.
         let _ = Qjs.blood_release_memory()
     }
+    poll_bg_jobs(mut bg_jobs, on_event)
     let elapsed = trace_elapsed_ms(tr)
     let _ = on_event("run.end", "\"depth\":${std.text.show(depth)},\"turns\":${std.text.show(turn)},\"elapsed_ms\":${std.text.show(elapsed)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"tool_calls\":${std.text.show(total_tool_calls)},\"nested_tool_calls\":${std.text.show(total_nested)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}")
     trace_emit(mut tr, "trace_end", "\"elapsed_ms\":${std.text.show(elapsed)},\"turns\":${std.text.show(turn)},\"requests\":${std.text.show(turn)},\"tool_calls\":${std.text.show(total_tool_calls)},\"nested_tool_calls\":${std.text.show(total_nested)},\"request_ms\":${std.text.show(total_request_ms)},\"tool_ms\":${std.text.show(total_tool_ms)},\"nested_ms\":${std.text.show(total_nested_ms)},\"prompt_tokens\":${std.text.show(total_prompt)},\"completion_tokens\":${std.text.show(total_completion)},\"final_chars\":${std.text.show(final.len())},\"error\":${json_escape(error_msg.clone())}")

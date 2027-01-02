@@ -1865,7 +1865,7 @@ pub fn tui_main(cfg: LlmConfig, sid: str, spath: str, max_turns: u64) -> u8 need
                                 tui_render(mut s, mut h, mut st)
                             }
                             !st.abort
-                        }, { => "" })?
+                        }, { => "" }, -1)?
                     } catch { _ => "error: transport" }
                     if st.abort {
                         st.items.push(TuiItem { kind: 3u64, text: "(aborted)" })
